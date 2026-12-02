@@ -2,7 +2,7 @@
 /**
  * Plugin Name: BD Courier
  * Description: Send WooCommerce orders to Pathao and Steadfast from one place, and follow every parcel from your dashboard.
- * Version: 1.3.15
+ * Version: 1.4.4
  * Author: Jabed Khan
  * Author URI: https://jabedkhan.com/
  * Plugin URI: https://github.com/jabedkhan/bd-courier
@@ -14,7 +14,7 @@
 
 defined( 'ABSPATH' ) || exit;
 
-define( 'BDC_VERSION', '1.3.15' );
+define( 'BDC_VERSION', '1.4.4' );
 define( 'BDC_FILE', __FILE__ );
 define( 'BDC_DIR', plugin_dir_path( __FILE__ ) );
 define( 'BDC_URL', plugin_dir_url( __FILE__ ) );
@@ -45,6 +45,7 @@ add_action(
 		require_once BDC_DIR . 'includes/couriers/class-bdc-pathao.php';
 		require_once BDC_DIR . 'includes/couriers/class-bdc-steadfast.php';
 		require_once BDC_DIR . 'includes/class-bdc-couriers.php';
+		require_once BDC_DIR . 'includes/class-bdc-pathao-parcels.php';
 		require_once BDC_DIR . 'includes/class-bdc-webhooks.php';
 		require_once BDC_DIR . 'includes/class-bdc-sync.php';
 		require_once BDC_DIR . 'includes/class-bdc-fraud.php';

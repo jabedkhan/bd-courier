@@ -1121,10 +1121,10 @@
 		var $button = $card.find( '.bdc-sf-account__refresh' ).prop( 'disabled', true );
 		var action = 'pathao' === $card.data( 'courier' ) ? 'pathao_account' : 'steadfast_account';
 		$card.addClass( 'is-loading' );
-		post( action, { force: force ? 1 : 0 } )
+		post( action, { force: force ? 1 : 0, from: $card.attr( 'data-from' ) || '', to: $card.attr( 'data-to' ) || '' } )
 			.done( function ( response ) {
 				$card.find( '.bdc-sf-account__body' ).html( response.data.html );
-				if ( force && 'pathao_account' === action ) {
+				if ( force && 'pathao_account' === action && ! $card.find( '.bdc-score__error' ).length ) {
 					// Statuses may have changed: reload so the report below matches.
 					window.setTimeout( function () {
 						window.location.reload();
@@ -1147,6 +1147,25 @@
 	} );
 	$( document ).on( 'click', '.bdc-sf-account__refresh', function () {
 		loadAccount( $( this ).closest( '.bdc-sf-account' ), true );
+	} );
+
+	$( document ).on( 'submit', '.bdc-pathao-typed', function ( event ) {
+		event.preventDefault();
+		var $form = $( this );
+		var $button = $form.find( 'button' ).prop( 'disabled', true );
+		var $account = $form.closest( '.bdc-sf-account' );
+		var data = { from: $account.attr( 'data-from' ) || '', to: $account.attr( 'data-to' ) || '' };
+		$.each( $form.serializeArray(), function ( index, field ) {
+			data[ field.name ] = field.value;
+		} );
+		post( 'pathao_typed', data )
+			.done( function ( response ) {
+				$form.closest( '.bdc-sf-account__body' ).html( response.data.html );
+			} )
+			.fail( function ( xhr ) {
+				toast( errorOf( xhr ).message, true );
+				$button.prop( 'disabled', false );
+			} );
 	} );
 
 	/* ---- Date ranges: a "From" / "To" hint while a date is empty (phones show a blank box) ---- */

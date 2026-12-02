@@ -63,17 +63,38 @@ class BDC_Webhooks {
 			absint( $request->get_param( 'merchant_order_id' ) )
 		);
 
-		if ( $order && '' !== $status ) {
+		// Return events after these only describe the way back; the collected cash is told here.
+		$collected = in_array( $event, array( 'order.delivered', 'order.partial-delivery', 'order.paid-return', 'order.exchanged' ), true ) ? $request->get_param( 'collected_amount' ) : null;
+		$collected = is_numeric( $collected ) ? (string) (float) $collected : '';
+		$invoice   = 'order.paid' === $event && is_scalar( $request->get_param( 'invoice_id' ) ) ? (string) $request->get_param( 'invoice_id' ) : '';
+
+		if ( $order && ( '' !== $status || '' !== $invoice ) ) {
 			BDC_Shipment::update_status(
 				$order,
 				$status,
 				array(
 					'delivery_fee'   => $request->get_param( 'delivery_fee' ),
 					'consignment_id' => $request->get_param( 'consignment_id' ),
+					'collected'      => $collected,
+					'invoice_id'     => $invoice,
 				)
 			);
-			update_option( 'bdc_pathao_last_webhook', time(), false );
+		} elseif ( ! $order && 0 === strpos( $event, 'order.' ) && is_scalar( $request->get_param( 'consignment_id' ) ) ) {
+			$time = is_string( $request->get_param( 'timestamp' ) ) ? strtotime( $request->get_param( 'timestamp' ) ) : false;
+			BDC_Pathao_Parcels::record(
+				$request->get_param( 'consignment_id' ),
+				$status,
+				array(
+					'merchant_order_id' => is_scalar( $request->get_param( 'merchant_order_id' ) ) ? $request->get_param( 'merchant_order_id' ) : '',
+					'collected'         => $collected,
+					'fee'               => $request->get_param( 'delivery_fee' ),
+					'invoice_id'        => $invoice,
+					'event_at'          => $time ? $time : time(),
+				)
+			);
 		}
+		BDC_Pathao_Parcels::connected();
+		update_option( 'bdc_pathao_last_webhook', time(), false );
 
 		// Pathao expects 202 and this header, also for its "is this address alive" test call.
 		$response = new WP_REST_Response( array( 'message' => 'Accepted' ), 202 );

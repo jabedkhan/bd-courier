@@ -550,6 +550,173 @@ class BDC_Pathao extends BDC_Courier {
 		);
 	}
 
+	/* ---- Account totals ---- */
+
+	/**
+	 * Read one address of Pathao's merchant panel. These are not part of Pathao's documented API:
+	 * they are only read, asked once with the normal connection, and a refusal is respected for
+	 * half a day (no new login, no other way in).
+	 *
+	 * @param string $path Address without its dates.
+	 * @param array  $args Dates, if any.
+	 * @return array|WP_Error The answer, with 'bdc_checked_at'.
+	 */
+	private function panel( $path, array $args, $fresh, $keep ) {
+		if ( 'live' !== $this->setting( 'environment', 'live' ) ) {
+			return new WP_Error( 'bdc_sandbox', __( 'Account totals need the live Pathao account.', 'bd-courier' ) );
+		}
+		// Saved for one set of credentials only.
+		$account = $this->setting( 'client_id' ) . '|' . $this->setting( 'username' ) . '|' . $path;
+		$refused = 'bdc_pathao_totals_no_' . md5( $account );
+		$key     = 'bdc_pathao_totals_' . md5( $account . '|' . wp_json_encode( $args ) );
+		$no      = get_transient( $refused );
+		if ( $no ) {
+			return new WP_Error( 'bdc_refused', $no );
+		}
+		$cached = get_transient( $key );
+		if ( is_array( $cached ) && ! $fresh ) {
+			return $cached;
+		}
+
+		$token = $this->token();
+		if ( is_wp_error( $token ) ) {
+			return $token;
+		}
+		$response = BDC_Http::request( 'GET', add_query_arg( $args, 'https://merchant.pathao.com' . $path ), array( 'Authorization' => 'Bearer ' . $token ), null, 15 );
+		if ( is_wp_error( $response ) ) {
+			return $response;
+		}
+		if ( $response['code'] >= 500 || 429 === $response['code'] ) {
+			return new WP_Error( 'bdc_busy', __( 'Pathao is not answering right now. Please try again later.', 'bd-courier' ) );
+		}
+		if ( in_array( $response['code'], array( 401, 403, 404 ), true ) ) {
+			/* translators: %d: HTTP status code */
+			$message = sprintf( __( 'Pathao does not share these totals with this connection (code %d).', 'bd-courier' ), $response['code'] );
+			set_transient( $refused, $message, 12 * HOUR_IN_SECONDS );
+			return new WP_Error( 'bdc_refused', $message );
+		}
+		if ( 200 !== $response['code'] || ! is_array( $response['body'] ) ) {
+			/* translators: %d: HTTP status code */
+			return new WP_Error( 'bdc_unknown', sprintf( __( 'Pathao could not give these totals (code %d).', 'bd-courier' ), $response['code'] ) );
+		}
+
+		$answer                   = $response['body'];
+		$answer['bdc_checked_at'] = time();
+		set_transient( $key, $answer, $keep );
+		return $answer;
+	}
+
+	/**
+	 * The dashboard of Pathao's merchant panel: every parcel of the account between two dates,
+	 * grouped the way the panel groups them.
+	 *
+	 * @param string $from Y-m-d.
+	 * @param string $to   Y-m-d.
+	 * @return array|WP_Error Groups as array( count, amount ), and checked_at.
+	 */
+	public function order_stats( $from, $to, $fresh = false ) {
+		$answer = $this->panel(
+			'/api/v1/oms/orders/stats?type=dashboard',
+			array(
+				'from_date' => $from,
+				'to_date'   => $to,
+			),
+			$fresh,
+			10 * MINUTE_IN_SECONDS
+		);
+		if ( is_wp_error( $answer ) ) {
+			return $answer;
+		}
+		$data = isset( $answer['data'] ) && is_array( $answer['data'] ) ? $answer['data'] : array();
+		if ( ! isset( $data['total_orders']['count'], $data['delivered']['count'] ) ) {
+			/* translators: %s: list of field names */
+			return new WP_Error( 'bdc_unknown', sprintf( __( 'Pathao answered, but the totals were not recognised. Fields: %s', 'bd-courier' ), implode( ', ', array_slice( array_keys( $data ), 0, 30 ) ) ) );
+		}
+
+		$returns = isset( $data['return_breakdown'] ) && is_array( $data['return_breakdown'] ) ? $data['return_breakdown'] : array();
+		$sum     = function ( array $source, array $names ) {
+			$total = array(
+				'count'  => 0,
+				'amount' => 0.0,
+			);
+			foreach ( $names as $name ) {
+				if ( isset( $source[ $name ] ) && is_array( $source[ $name ] ) ) {
+					$total['count']  += isset( $source[ $name ]['count'] ) ? (int) $source[ $name ]['count'] : 0;
+					$total['amount'] += isset( $source[ $name ]['amount'] ) ? (float) $source[ $name ]['amount'] : 0;
+				}
+			}
+			return $total;
+		};
+		return array(
+			'all'         => $sum( $data, array( 'total_orders' ) ),
+			'delivered'   => $sum( $data, array( 'delivered' ) ),
+			'active'      => $sum( $data, array( 'at_delivery_sorting', 'delivery_in_transit', 'at_delivery_hub', 'delivery_assigned' ) ),
+			'hold'        => $sum( $data, array( 'delivery_on_hold', 'return_on_hold' ) ),
+			'return'      => $sum( $returns, array( 'return' ) ),
+			'paid_return' => $sum( $returns, array( 'paid_return' ) ),
+			'partial'     => $sum( $returns, array( 'partial_delivery' ) ),
+			'exchange'    => $sum( $returns, array( 'exchange' ) ),
+			'other'       => $sum( $data, array( 'other_orders' ) ),
+			'pending'     => $sum( $data, array( 'pending' ) ),
+			'checked_at'  => $answer['bdc_checked_at'],
+		);
+	}
+
+	/**
+	 * The totals of the Invoice page in Pathao's merchant panel: of the invoices made between
+	 * two dates, or of all of them.
+	 *
+	 * @param string $from Y-m-d, or '' for all time.
+	 * @param string $to   Y-m-d, or '' for all time.
+	 * @return array|WP_Error collected, receivable, received, fee, checked_at.
+	 */
+	public function invoice_totals( $from = '', $to = '', $fresh = false ) {
+		$dates = '' === $from ? array() : array(
+			'from_date' => $from,
+			'to_date'   => $to,
+		);
+		$answer = $this->panel( '/api/v1/monetary/stats/invoice?type=all', $dates, $fresh, 10 * MINUTE_IN_SECONDS );
+		if ( is_wp_error( $answer ) ) {
+			return $answer;
+		}
+		$checked_at = $answer['bdc_checked_at'];
+		unset( $answer['bdc_checked_at'] );
+
+		$fields = array();
+		$empty  = array();
+		array_walk_recursive(
+			$answer,
+			function ( $value, $name ) use ( &$fields, &$empty ) {
+				if ( is_numeric( $value ) ) {
+					$fields[ strtolower( (string) $name ) ] = (float) $value;
+				} elseif ( null === $value ) {
+					$empty[ strtolower( (string) $name ) ] = 0.0;
+				}
+			}
+		);
+		$totals = array();
+		foreach ( array( 'collected', 'receivable', 'received', 'fee' ) as $wanted ) {
+			$named = function ( $name ) use ( $wanted ) {
+				return false !== strpos( $name, $wanted );
+			};
+			// A total without any invoice may be empty instead of 0.
+			$matches = array_filter( array_keys( $fields ), $named );
+			$source  = $matches ? $fields : $empty;
+			$matches = $matches ? $matches : array_filter( array_keys( $empty ), $named );
+			// One clear match, or nothing: never a guess.
+			if ( 1 === count( $matches ) ) {
+				$totals[ $wanted ] = $source[ reset( $matches ) ];
+			}
+		}
+		if ( 4 !== count( $totals ) ) {
+			/* translators: %s: list of field names */
+			return new WP_Error( 'bdc_unknown', sprintf( __( 'Pathao answered, but the totals were not recognised. Fields: %s', 'bd-courier' ), implode( ', ', array_slice( array_keys( $fields ), 0, 30 ) ) ) );
+		}
+
+		$totals['checked_at'] = $checked_at;
+		return $totals;
+	}
+
 	/* ---- Customer record ---- */
 
 	public function customer_record( $phone ) {

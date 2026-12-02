@@ -108,15 +108,17 @@ class BDC_Settings_Page {
 			$values = array(
 				'enabled'     => isset( $posted['enabled'] ) ? 'yes' : 'no',
 				'order_notes' => isset( $posted['order_notes'] ) ? 'yes' : 'no',
+				'show_whatsapp'  => isset( $posted['show_whatsapp'] ) ? 'yes' : 'no',
+				'show_messenger' => isset( $posted['show_messenger'] ) ? 'yes' : 'no',
 			);
-			foreach ( array( 'heading_details', 'label_name', 'label_phone', 'label_address', 'label_area', 'label_notes', 'ph_name', 'ph_phone', 'ph_address', 'ph_notes', 'heading_order', 'button_text', 'area_inside', 'area_sub', 'area_outside', 'time_inside', 'time_sub', 'time_outside', 'help_text', 'thankyou_title' ) as $key ) {
+			foreach ( array( 'heading_details', 'label_name', 'label_phone', 'label_address', 'label_area', 'label_notes', 'ph_name', 'ph_phone', 'ph_address', 'ph_notes', 'heading_order', 'button_text', 'area_inside', 'area_sub', 'area_outside', 'time_inside', 'time_sub', 'time_outside', 'help_text', 'thankyou_title', 'thankyou_help' ) as $key ) {
 				$values[ $key ] = $text( $key );
 			}
-			foreach ( array( 'trust_points', 'thankyou_text', 'thankyou_steps' ) as $key ) {
+			foreach ( array( 'trust_points', 'thankyou_text', 'thankyou_steps', 'thankyou_message' ) as $key ) {
 				$values[ $key ] = isset( $posted[ $key ] ) && is_scalar( $posted[ $key ] ) ? trim( sanitize_textarea_field( (string) $posted[ $key ] ) ) : '';
 			}
 			foreach ( array( 'charge_inside', 'charge_sub', 'charge_outside' ) as $key ) {
-				$values[ $key ] = (string) max( 0, (float) $text( $key ) );
+				$values[ $key ] = '' === $text( $key ) ? '' : (string) max( 0, (float) $text( $key ) );
 			}
 			BDC_Settings::update_section( 'checkout', $values );
 		} elseif ( 'chat' === $tab ) {
@@ -593,7 +595,7 @@ class BDC_Settings_Page {
 			<?php endforeach; ?>
 		<?php self::panel_close(); ?>
 
-		<?php self::panel_open( __( 'Delivery areas and charges', 'bd-courier' ), __( 'Customers choose one; its charge is added to the order total. Each area shows its name, charge and delivery time.', 'bd-courier' ), '', '', 'grid' ); ?>
+		<?php self::panel_open( __( 'Delivery areas and charges', 'bd-courier' ), __( 'Customers choose one; its charge is added to the order total. Leave the name or the charge empty to hide an area; hide all three to show no delivery on the checkout. Use 0 for free delivery.', 'bd-courier' ), '', '', 'grid' ); ?>
 			<?php
 			foreach ( array(
 				'inside'  => __( 'Inside Dhaka', 'bd-courier' ),
@@ -603,10 +605,10 @@ class BDC_Settings_Page {
 				?>
 				<?php self::row_open( $title, 'bdc-checkout-area-' . $key ); ?>
 					<span class="bdc-inline">
-						<input type="text" id="bdc-checkout-area-<?php echo esc_attr( $key ); ?>" name="bdc[area_<?php echo esc_attr( $key ); ?>]" value="<?php echo esc_attr( $c[ 'area_' . $key ] ); ?>" placeholder="<?php echo esc_attr( $defaults[ 'area_' . $key ] ); ?>" aria-label="<?php esc_attr_e( 'Name shown to customers', 'bd-courier' ); ?>">
+						<input type="text" id="bdc-checkout-area-<?php echo esc_attr( $key ); ?>" name="bdc[area_<?php echo esc_attr( $key ); ?>]" value="<?php echo esc_attr( $c[ 'area_' . $key ] ); ?>" placeholder="<?php esc_attr_e( 'Not shown', 'bd-courier' ); ?>" aria-label="<?php esc_attr_e( 'Name shown to customers', 'bd-courier' ); ?>">
 						<input type="number" name="bdc[charge_<?php echo esc_attr( $key ); ?>]" value="<?php echo esc_attr( $c[ 'charge_' . $key ] ); ?>" min="0" step="1" aria-label="<?php esc_attr_e( 'Delivery charge', 'bd-courier' ); ?>">
 						<span class="bdc-muted"><?php echo esc_html( $currency ); ?></span>
-						<input type="text" name="bdc[time_<?php echo esc_attr( $key ); ?>]" value="<?php echo esc_attr( $c[ 'time_' . $key ] ); ?>" placeholder="<?php echo esc_attr( $defaults[ 'time_' . $key ] ); ?>" style="width:120px" aria-label="<?php esc_attr_e( 'Delivery time', 'bd-courier' ); ?>">
+						<input type="text" name="bdc[time_<?php echo esc_attr( $key ); ?>]" value="<?php echo esc_attr( $c[ 'time_' . $key ] ); ?>" placeholder="<?php esc_attr_e( 'Not shown', 'bd-courier' ); ?>" style="width:120px" aria-label="<?php esc_attr_e( 'Delivery time', 'bd-courier' ); ?>">
 					</span>
 				<?php self::row_close(); ?>
 			<?php endforeach; ?>
@@ -620,7 +622,21 @@ class BDC_Settings_Page {
 
 			<?php self::row_open( __( 'Help line', 'bd-courier' ), 'bdc-checkout-help', true ); ?>
 				<input type="text" id="bdc-checkout-help" class="bdc-wide" name="bdc[help_text]" value="<?php echo esc_attr( $c['help_text'] ); ?>" placeholder="<?php echo esc_attr( $defaults['help_text'] ); ?>">
-			<?php self::row_close( __( 'Shown with WhatsApp and Messenger buttons when they are filled in under Chat buttons.', 'bd-courier' ) ); ?>
+			<?php self::row_close( __( 'Shown only when at least one button below is on.', 'bd-courier' ) ); ?>
+
+			<?php
+			foreach ( array(
+				'whatsapp'  => array( __( 'WhatsApp button', 'bd-courier' ), __( 'Show WhatsApp on the checkout page', 'bd-courier' ) ),
+				'messenger' => array( __( 'Messenger button', 'bd-courier' ), __( 'Show Messenger on the checkout page', 'bd-courier' ) ),
+			) as $key => $channel ) :
+				?>
+				<?php self::row_open( $channel[0], 'bdc-checkout-show-' . $key ); ?>
+					<label class="bdc-check">
+						<input type="checkbox" id="bdc-checkout-show-<?php echo esc_attr( $key ); ?>" name="bdc[show_<?php echo esc_attr( $key ); ?>]" value="yes" <?php checked( 'yes', $c[ 'show_' . $key ] ); ?>>
+						<?php echo esc_html( $channel[1] ); ?>
+					</label>
+				<?php self::row_close( __( 'Needs its contact filled in under Chat buttons.', 'bd-courier' ) ); ?>
+			<?php endforeach; ?>
 
 		<?php self::panel_close(); ?>
 
@@ -637,6 +653,14 @@ class BDC_Settings_Page {
 			<?php self::row_open( __( 'What happens next', 'bd-courier' ), 'bdc-thankyou-steps', true ); ?>
 				<textarea id="bdc-thankyou-steps" name="bdc[thankyou_steps]" rows="3" class="bdc-note bdc-wide" placeholder="<?php echo esc_attr( $defaults['thankyou_steps'] ); ?>"><?php echo esc_textarea( $c['thankyou_steps'] ); ?></textarea>
 			<?php self::row_close( __( 'One step per line, shown as numbered steps.', 'bd-courier' ) ); ?>
+
+			<?php self::row_open( __( 'WhatsApp and Messenger title', 'bd-courier' ), 'bdc-thankyou-help', true ); ?>
+				<input type="text" id="bdc-thankyou-help" class="bdc-wide" name="bdc[thankyou_help]" value="<?php echo esc_attr( $c['thankyou_help'] ); ?>" placeholder="<?php echo esc_attr( '' !== $c['help_text'] ? $c['help_text'] : $defaults['help_text'] ); ?>">
+			<?php self::row_close( __( 'The line beside the two buttons on the thank-you page. Leave empty to use the same line as the checkout page.', 'bd-courier' ) ); ?>
+
+			<?php self::row_open( __( 'WhatsApp and Messenger message', 'bd-courier' ), 'bdc-thankyou-message', true ); ?>
+				<textarea id="bdc-thankyou-message" name="bdc[thankyou_message]" rows="2" class="bdc-note bdc-wide" placeholder="<?php echo esc_attr( $defaults['thankyou_message'] ); ?>"><?php echo esc_textarea( $c['thankyou_message'] ); ?></textarea>
+			<?php self::row_close( __( 'Written for the customer when they tap WhatsApp or Messenger on the thank-you page. Use {order} for the order number, {name} for the customer name and {total} for the total. Leave empty to use the message shown in grey.', 'bd-courier' ) ); ?>
 
 		<?php self::panel_close(); ?>
 
@@ -734,7 +758,7 @@ class BDC_Settings_Page {
 
 		<?php self::panel_close(); ?>
 
-		<?php self::panel_open( __( 'Automatic status updates', 'bd-courier' ), __( 'Add these two values under Webhook in the Pathao merchant panel, so Pathao can tell your shop when a parcel moves.', 'bd-courier' ) ); ?>
+		<?php self::panel_open( __( 'Automatic status updates', 'bd-courier' ), __( 'Add these two values in the Pathao merchant panel under Developer\'s API → Webhook Integration and keep all events selected. Pathao then tells your shop when a parcel moves, and parcels you enter in Pathao yourself are counted in Reports.', 'bd-courier' ) ); ?>
 
 			<?php self::row_open( __( 'Callback URL', 'bd-courier' ) ); ?>
 				<?php self::copy_field( BDC_Webhooks::url( 'pathao' ) ); ?>

@@ -154,7 +154,7 @@ abstract class BDC_Courier {
 	}
 
 	/** Paid orders collect nothing; everything else collects the order total. */
-	protected function cod_amount( WC_Order $order ) {
+	public static function cod_amount( WC_Order $order ) {
 		if ( $order->get_date_paid() && 'cod' !== $order->get_payment_method() ) {
 			return 0;
 		}

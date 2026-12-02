@@ -23,6 +23,7 @@ class BDC_Checkout {
 		add_filter( 'woocommerce_cart_needs_shipping_address', '__return_false', 9999 );
 		add_filter( 'woocommerce_package_rates', array( __CLASS__, 'rates' ), 9999, 2 );
 		add_filter( 'woocommerce_cart_needs_shipping', array( __CLASS__, 'needs_shipping' ), 9999 );
+		add_filter( 'woocommerce_available_payment_gateways', array( __CLASS__, 'keep_cod' ) );
 		add_action( 'woocommerce_shipping_init', array( __CLASS__, 'define_method' ) );
 		add_filter( 'woocommerce_shipping_methods', array( __CLASS__, 'register_method' ) );
 		add_filter( 'transient_wc_shipping_method_count', array( __CLASS__, 'method_count' ) );
@@ -51,14 +52,22 @@ class BDC_Checkout {
 		return 'BD';
 	}
 
-	/** Area key => array( label, charge ). */
+	/**
+	 * Area key => array( label, charge, time ). An area with an empty name or an
+	 * empty charge is not offered, so a forgotten charge never becomes free delivery.
+	 */
 	public static function areas() {
 		$areas = array();
 		foreach ( self::AREAS as $key ) {
+			$label  = (string) BDC_Settings::get( 'checkout', 'area_' . $key );
+			$charge = (string) BDC_Settings::get( 'checkout', 'charge_' . $key );
+			if ( '' === $label || '' === $charge ) {
+				continue;
+			}
 			$areas[ $key ] = array(
-				'label'  => self::setting( 'area_' . $key ),
-				'charge' => (float) self::setting( 'charge_' . $key ),
-				'time'   => (string) BDC_Settings::get( 'checkout', 'time_' . $key, BDC_Settings::defaults()['checkout'][ 'time_' . $key ] ),
+				'label'  => $label,
+				'charge' => (float) $charge,
+				'time'   => (string) BDC_Settings::get( 'checkout', 'time_' . $key ),
 			);
 		}
 		return $areas;
@@ -244,6 +253,10 @@ class BDC_Checkout {
 	 * settings. Our areas do not need one, so physical products always get them.
 	 */
 	public static function needs_shipping( $needs ) {
+		// No area filled in: the shop does not want delivery on the checkout at all.
+		if ( ! self::areas() ) {
+			return false;
+		}
 		if ( $needs || ! WC()->cart ) {
 			return $needs;
 		}
@@ -253,6 +266,29 @@ class BDC_Checkout {
 			}
 		}
 		return $needs;
+	}
+
+	/**
+	 * With no delivery area, WooCommerce takes the cart for a virtual order and may
+	 * drop cash on delivery. Goods still go by courier, so it stays.
+	 */
+	public static function keep_cod( $gateways ) {
+		if ( ! is_array( $gateways ) || isset( $gateways['cod'] ) || self::areas() || ! WC()->cart ) {
+			return $gateways;
+		}
+		$physical = false;
+		foreach ( WC()->cart->get_cart() as $item ) {
+			$physical = $physical || ( isset( $item['data'] ) && $item['data'] instanceof WC_Product && $item['data']->needs_shipping() );
+		}
+		$all = WC()->payment_gateways()->payment_gateways();
+		$cod = isset( $all['cod'] ) ? $all['cod'] : null;
+		if ( $physical && $cod ) {
+			$cod->enable_for_virtual = true;
+			if ( $cod->is_available() ) {
+				$gateways['cod'] = $cod;
+			}
+		}
+		return $gateways;
 	}
 
 	/** A Bangladeshi mobile number: 11 digits starting with 013 to 019 (88 or +88 in front is fine). */
@@ -304,17 +340,22 @@ class BDC_Checkout {
 
 	/** The delivery areas as cards: right column on desktop, straight after the address on phones. */
 	public static function area_picker() {
+		$areas = self::areas();
+		if ( ! $areas ) {
+			self::reassurance();
+			return;
+		}
 		$chosen = '';
 		if ( WC()->session ) {
 			$methods = (array) WC()->session->get( 'chosen_shipping_methods', array() );
 			$chosen  = isset( $methods[0] ) && 0 === strpos( (string) $methods[0], 'bdc_area:' ) ? substr( (string) $methods[0], 9 ) : '';
 		}
-		$chosen = '' !== $chosen ? $chosen : 'inside';
+		$chosen = isset( $areas[ $chosen ] ) ? $chosen : (string) key( $areas );
 		?>
 		<fieldset class="bdc-areas">
 			<legend class="bdc-areas__title"><?php echo esc_html( self::setting( 'label_area' ) ); ?> <abbr class="required" title="<?php esc_attr_e( 'required', 'bd-courier' ); ?>">*</abbr></legend>
 			<div class="bdc-areas__list">
-				<?php foreach ( self::areas() as $key => $area ) : ?>
+				<?php foreach ( $areas as $key => $area ) : ?>
 					<label class="bdc-area">
 						<input type="radio" name="bdc_area" value="<?php echo esc_attr( $key ); ?>" <?php checked( $chosen, $key ); ?>>
 						<span class="bdc-area__dot" aria-hidden="true"></span>
@@ -353,8 +394,8 @@ class BDC_Checkout {
 		return $links;
 	}
 
-	private static function help_buttons( $message = '' ) {
-		foreach ( self::help_links( $message ) as $key => $link ) {
+	private static function help_buttons( array $links ) {
+		foreach ( $links as $key => $link ) {
 			printf(
 				'<a class="bdc-help__btn bdc-help__btn--%1$s" href="%2$s" target="_blank" rel="noopener noreferrer"%4$s>%3$s</a>',
 				esc_attr( $key ),
@@ -369,6 +410,11 @@ class BDC_Checkout {
 	private static function reassurance() {
 		$points = self::lines( 'trust_points' );
 		$links  = self::help_links();
+		foreach ( array_keys( $links ) as $channel ) {
+			if ( 'yes' !== BDC_Settings::get( 'checkout', 'show_' . $channel, 'yes' ) ) {
+				unset( $links[ $channel ] );
+			}
+		}
 		if ( ! $points && ! $links ) {
 			return;
 		}
@@ -384,7 +430,7 @@ class BDC_Checkout {
 			<?php if ( $links ) : ?>
 				<div class="bdc-help">
 					<span class="bdc-help__text"><?php echo esc_html( self::setting( 'help_text' ) ); ?></span>
-					<span class="bdc-help__buttons"><?php self::help_buttons(); ?></span>
+					<span class="bdc-help__buttons"><?php self::help_buttons( $links ); ?></span>
 				</div>
 			<?php endif; ?>
 		</div>
@@ -407,8 +453,14 @@ class BDC_Checkout {
 		if ( '' !== $area ) {
 			$facts['ডেলিভারি'] = $area;
 		}
-		/* translators: %s: order number */
-		$help_message = sprintf( 'আসসালামু আলাইকুম! আমার অর্ডার #%s সম্পর্কে জানতে চাই।', $order->get_order_number() );
+		$help_message = strtr(
+			self::setting( 'thankyou_message' ),
+			array(
+				'{order}' => $order->get_order_number(),
+				'{name}'  => trim( $order->get_formatted_billing_full_name() ),
+				'{total}' => html_entity_decode( $facts['মোট'], ENT_QUOTES, 'UTF-8' ),
+			)
+		);
 		?>
 		<section class="bdc-thanks">
 			<div class="bdc-thanks__hero">
@@ -437,8 +489,8 @@ class BDC_Checkout {
 
 			<?php if ( self::help_links() ) : ?>
 				<div class="bdc-help bdc-help--thanks">
-					<span class="bdc-help__text"><?php echo esc_html( self::setting( 'help_text' ) ); ?></span>
-					<span class="bdc-help__buttons"><?php self::help_buttons( $help_message ); ?></span>
+					<span class="bdc-help__text"><?php echo esc_html( BDC_Settings::get( 'checkout', 'thankyou_help', self::setting( 'help_text' ) ) ); ?></span>
+					<span class="bdc-help__buttons"><?php self::help_buttons( self::help_links( $help_message ) ); ?></span>
 				</div>
 			<?php endif; ?>
 		</section>
@@ -455,8 +507,8 @@ class BDC_Checkout {
 
 	/** Label of the area saved on an order, or ''. */
 	public static function order_area( WC_Order $order ) {
-		$key   = (string) $order->get_meta( '_bdc_delivery_area' );
-		$areas = self::areas();
-		return isset( $areas[ $key ] ) ? $areas[ $key ]['label'] : '';
+		$key = (string) $order->get_meta( '_bdc_delivery_area' );
+		// Also for an area that is no longer offered.
+		return in_array( $key, self::AREAS, true ) ? self::setting( 'area_' . $key ) : '';
 	}
 }

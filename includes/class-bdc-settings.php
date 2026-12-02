@@ -40,6 +40,8 @@ class BDC_Settings {
 				'thankyou_title' => 'ধন্যবাদ! আপনার অর্ডারটি গ্রহণ করা হয়েছে',
 				'thankyou_text'  => 'আমাদের একজন প্রতিনিধি শীঘ্রই আপনাকে কল করে অর্ডারটি কনফার্ম করবেন।',
 				'thankyou_steps' => "অর্ডার কনফার্ম করতে আমরা আপনাকে কল করব\nকুরিয়ারে আপনার পার্সেল পাঠানো হবে\nপণ্য হাতে পেয়ে মূল্য পরিশোধ করুন",
+				'thankyou_help'  => '', // Empty: the checkout page's help line.
+				'thankyou_message' => 'আসসালামু আলাইকুম! আমার অর্ডার #{order} সম্পর্কে জানতে চাই।',
 				'area_inside'    => 'ঢাকা সিটির ভেতরে',
 				'area_sub'       => 'ঢাকা সাব-সিটি',
 				'area_outside'   => 'ঢাকা সিটির বাহিরে',
@@ -47,6 +49,8 @@ class BDC_Settings {
 				'charge_sub'     => '100',
 				'charge_outside' => '120',
 				'order_notes'    => 'yes',
+				'show_whatsapp'  => 'yes',
+				'show_messenger' => 'yes',
 			),
 			'chat'      => array(
 				'enabled'   => 'no',

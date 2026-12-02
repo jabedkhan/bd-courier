@@ -186,7 +186,7 @@ class BDC_Print {
 		}
 
 		$paid = $order->get_date_paid() && 'cod' !== $order->get_payment_method();
-		$cod  = $shipment && '' !== (string) $shipment['cod'] ? (float) $shipment['cod'] : ( $paid ? 0 : (float) $order->get_total() );
+		$cod  = $shipment && ! $shipment['cod_estimated'] && '' !== (string) $shipment['cod'] ? (float) $shipment['cod'] : ( $paid ? 0 : (float) $order->get_total() );
 
 		$second_phone = (string) ( $details['recipient_secondary_phone'] ?? $details['alternative_phone'] ?? '' );
 		$note         = (string) ( $details['special_instruction'] ?? $details['note'] ?? $order->get_customer_note() );

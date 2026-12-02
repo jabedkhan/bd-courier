@@ -19,10 +19,49 @@ class BDC_Shipment {
 		$data = $order->get_meta( self::META );
 
 		if ( is_array( $data ) && ! empty( $data['courier'] ) ) {
-			return array_merge( self::blank(), $data );
+			return self::fill_missing( $order, array_merge( self::blank(), $data ) );
 		}
 
-		return self::from_official_plugins( $order );
+		$found = self::from_official_plugins( $order );
+		return $found ? self::fill_missing( $order, $found ) : null;
+	}
+
+	/**
+	 * The couriers' own plugins do not store the cash to collect or the sending date.
+	 * Without them a parcel counts as 0 in the reports and drops out of every period,
+	 * so they are worked out from the order. 'cod_estimated' marks such an amount.
+	 */
+	private static function fill_missing( WC_Order $order, array $data ) {
+		if ( '' === (string) $data['cod'] ) {
+			$data['cod']           = BDC_Courier::cod_amount( $order );
+			$data['cod_estimated'] = true;
+		}
+		if ( ! $data['sent_at'] ) {
+			$data['sent_at'] = self::guess_sent_at( $order, $data );
+		}
+		return $data;
+	}
+
+	/** Pathao's consignment IDs start with the date (DS171126... is 17 Nov 2026). Otherwise the order's own date. */
+	private static function guess_sent_at( WC_Order $order, array $data ) {
+		$created = $order->get_date_created() ? $order->get_date_created()->getTimestamp() : 0;
+
+		$time = 'pathao' === $data['courier'] ? self::date_in_pathao_id( $data['consignment_id'] ) : 0;
+		// Only believe a date that fits the order.
+		if ( $time && $time > $created - DAY_IN_SECONDS ) {
+			return $time;
+		}
+
+		return $created ? $created : 1;
+	}
+
+	/** Midday of the date in a Pathao consignment ID, or 0 when it holds no sensible date. */
+	public static function date_in_pathao_id( $consignment_id ) {
+		if ( ! preg_match( '/^[A-Z]{2}(\d{2})(\d{2})(\d{2})/', strtoupper( (string) $consignment_id ), $m ) || ! checkdate( (int) $m[2], (int) $m[1], 2000 + (int) $m[3] ) ) {
+			return 0;
+		}
+		$time = ( new DateTimeImmutable( "20{$m[3]}-{$m[2]}-{$m[1]} 12:00:00", wp_timezone() ) )->getTimestamp();
+		return $time < time() + DAY_IN_SECONDS ? $time : 0;
 	}
 
 	public static function blank() {
@@ -35,6 +74,9 @@ class BDC_Shipment {
 			'status'         => '', // Our common status key.
 			'delivery_fee'   => '',
 			'cod'            => '',
+			'cod_estimated'  => false, // True when the cash was worked out from the order, not from what was submitted.
+			'collected'      => '', // Cash the courier says it really collected, once known.
+			'invoice_id'     => '',
 			'sent_at'        => 0,
 			'updated_at'     => 0,
 			'details'        => array(), // What was submitted in the send form.
@@ -51,6 +93,9 @@ class BDC_Shipment {
 
 	public static function save( WC_Order $order, array $data ) {
 		$data['updated_at'] = time();
+		if ( 'pathao' === $data['courier'] ) {
+			BDC_Pathao_Parcels::forget( $data['consignment_id'] );
+		}
 
 		$order->update_meta_data( self::META, $data );
 		// Separate copies so orders can be searched and filtered by them.
@@ -118,7 +163,16 @@ class BDC_Shipment {
 	 */
 	public static function maybe_upgrade() {
 		$version = (int) get_option( 'bdc_data_version', 0 );
-		if ( $version >= 5 ) {
+		if ( $version >= 7 ) {
+			return;
+		}
+		if ( 5 === $version ) {
+			self::keep_area_names();
+			update_option( 'bdc_data_version', 6, false );
+			return;
+		}
+		if ( 6 === $version ) {
+			self::backfill();
 			return;
 		}
 		if ( $version >= 3 ) {
@@ -158,6 +212,67 @@ class BDC_Shipment {
 	}
 
 	/**
+	 * Give parcels taken over from the couriers' own plugins a sending date and cash amount.
+	 * A part at a time. Only the parcel's own data is written: no status change, email or webhook.
+	 */
+	private static function backfill() {
+		$orders = self::query_orders(
+			array(
+				array(
+					'key'     => '_bdc_courier',
+					'compare' => 'EXISTS',
+				),
+				array(
+					'key'     => '_bdc_sent_at',
+					'value'   => 0,
+					'compare' => '=',
+					'type'    => 'NUMERIC',
+				),
+			),
+			array( 'limit' => 100 )
+		);
+
+		foreach ( $orders as $order ) {
+			$data    = self::get( $order );
+			$sent_at = $data ? (int) $data['sent_at'] : 1;
+			if ( $data ) {
+				$order->update_meta_data( self::META, $data );
+			}
+			$order->update_meta_data( '_bdc_sent_at', $sent_at );
+			$order->save_meta_data();
+		}
+
+		if ( count( $orders ) < 100 ) {
+			update_option( 'bdc_data_version', 7, false );
+		}
+	}
+
+	/**
+	 * An empty delivery area used to show its standard name and time; now empty means hidden.
+	 * Areas in use keep what customers saw. A cleared name with charge 0 was an emptied row (an
+	 * empty charge was saved as 0), so it stays hidden.
+	 */
+	private static function keep_area_names() {
+		$checkout = BDC_Settings::section( 'checkout' );
+		$defaults = BDC_Settings::defaults()['checkout'];
+		$values   = array();
+		foreach ( BDC_Checkout::AREAS as $key ) {
+			if ( '' === (string) $checkout[ 'area_' . $key ] && 0.0 === (float) $checkout[ 'charge_' . $key ] ) {
+				$values[ 'charge_' . $key ] = '';
+				continue;
+			}
+			foreach ( array( 'area_', 'time_' ) as $part ) {
+				if ( '' === (string) $checkout[ $part . $key ] ) {
+					$values[ $part . $key ] = $defaults[ $part . $key ];
+				}
+			}
+		}
+		if ( $values ) {
+			BDC_Settings::update_section( 'checkout', $values );
+		}
+	}
+
+	/**
 	 * Record a new status from the courier and move the order along with it.
 	 *
 	 * @param string $raw_status The courier's own status text.
@@ -175,7 +290,7 @@ class BDC_Shipment {
 			return $shipment;
 		}
 
-		foreach ( array( 'delivery_fee', 'consignment_id', 'tracking_code', 'tracking_link' ) as $field ) {
+		foreach ( array( 'delivery_fee', 'consignment_id', 'tracking_code', 'tracking_link', 'collected', 'invoice_id' ) as $field ) {
 			if ( isset( $extra[ $field ] ) && '' !== (string) $extra[ $field ] ) {
 				$shipment[ $field ] = sanitize_text_field( (string) $extra[ $field ] );
 			}
@@ -229,7 +344,9 @@ class BDC_Shipment {
 			$order = wc_get_order( absint( $order_id ) );
 			if ( $order instanceof WC_Order ) {
 				$shipment = self::get( $order );
-				if ( $shipment && $shipment['courier'] === $courier_id ) {
+				// The same order number can also be on another parcel, such as a reverse pickup entered at the courier.
+				$same = $shipment && ( '' === (string) $consignment_id || '' === $shipment['consignment_id'] || 0 === strcasecmp( $shipment['consignment_id'], (string) $consignment_id ) );
+				if ( $same && $shipment['courier'] === $courier_id ) {
 					return $order;
 				}
 			}

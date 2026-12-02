@@ -7,7 +7,7 @@ defined( 'ABSPATH' ) || exit;
 class BDC_Ajax {
 
 	public static function init() {
-		foreach ( array( 'form', 'send', 'refresh', 'locations', 'score', 'steadfast_account', 'pathao_account' ) as $action ) {
+		foreach ( array( 'form', 'send', 'refresh', 'locations', 'score', 'steadfast_account', 'pathao_account', 'pathao_typed' ) as $action ) {
 			add_action( 'wp_ajax_bdc_' . $action, array( __CLASS__, $action ) );
 		}
 	}
@@ -298,7 +298,7 @@ class BDC_Ajax {
 		wp_send_json_success( array( 'html' => BDC_Reports::steadfast_account_html( $account ) ) );
 	}
 
-	/** Pathao account card on Reports, optionally after asking Pathao about open parcels. */
+	/** "Update from Pathao" on Reports: ask Pathao about parcels on the way. */
 	public static function pathao_account() {
 		self::guard();
 		$courier = BDC_Couriers::get( 'pathao' );
@@ -306,8 +306,33 @@ class BDC_Ajax {
 			wp_send_json_error( array( 'message' => __( 'Pathao is turned off or not connected.', 'bd-courier' ) ), 400 );
 		}
 
-		$update = ! empty( $_POST['force'] ); // phpcs:ignore WordPress.Security.NonceVerification
-		wp_send_json_success( array( 'html' => BDC_Reports::pathao_account_html( BDC_Reports::pathao_account( $update ) ) ) );
+		$force = ! empty( $_POST['force'] ); // phpcs:ignore WordPress.Security.NonceVerification
+		$note  = $force ? BDC_Reports::pathao_update() : '';
+		wp_send_json_success( array( 'html' => $note . BDC_Reports::pathao_account_html( self::posted_date( 'from', '-29 days' ), self::posted_date( 'to', 'today' ), $force ) ) );
+	}
+
+	/** A date (Y-m-d) sent by the report, or a default one. */
+	private static function posted_date( $key, $default ) {
+		$value = isset( $_POST[ $key ] ) && is_scalar( $_POST[ $key ] ) ? sanitize_text_field( wp_unslash( $_POST[ $key ] ) ) : ''; // phpcs:ignore WordPress.Security.NonceVerification
+		if ( preg_match( '/^(\d{4})-(\d{2})-(\d{2})$/', $value, $part ) && checkdate( (int) $part[2], (int) $part[3], (int) $part[1] ) ) {
+			return $value;
+		}
+		return ( new DateTimeImmutable( $default, BDC_Reports::zone() ) )->format( 'Y-m-d' );
+	}
+
+	/** The four invoice totals, typed in from Pathao's panel. */
+	public static function pathao_typed() {
+		self::guard();
+		$typed = array( 'at' => time() );
+		foreach ( array( 'collected', 'receivable', 'received', 'fee' ) as $key ) {
+			$value = isset( $_POST[ $key ] ) && is_scalar( $_POST[ $key ] ) ? preg_replace( '/[^\d.\-]/', '', sanitize_text_field( wp_unslash( $_POST[ $key ] ) ) ) : ''; // phpcs:ignore WordPress.Security.NonceVerification
+			if ( ! is_numeric( $value ) ) {
+				wp_send_json_error( array( 'message' => __( 'Please fill in all four totals with numbers.', 'bd-courier' ) ), 400 );
+			}
+			$typed[ $key ] = round( (float) $value, 2 );
+		}
+		update_option( 'bdc_pathao_typed', $typed, false );
+		wp_send_json_success( array( 'html' => BDC_Reports::pathao_account_html( self::posted_date( 'from', '-29 days' ), self::posted_date( 'to', 'today' ) ) ) );
 	}
 
 	/** Pathao zones of a city, or areas of a zone. */

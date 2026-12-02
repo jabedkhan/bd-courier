@@ -1329,3 +1329,14 @@
 		font-size: 16px;
 	}
 }
+
+/* No delivery area offered: the reassurance starts at the top of its box. */
+.bdc-checkout-on #customer_details .woocommerce-additional-fields:not(:has(.bdc-areas)) .bdc-trust {
+	margin-top: 0;
+	padding-top: 0;
+}
+
+.bdc-checkout-on #customer_details .woocommerce-additional-fields:not(:has(.bdc-areas)) .bdc-trust__list {
+	padding-top: 0;
+	border-top: 0;
+}

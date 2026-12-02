@@ -59,6 +59,11 @@ class BDC_Reports {
 		);
 	}
 
+	/** Days start and end in Bangladesh, as they do for the couriers, whatever the site's own timezone. */
+	public static function zone() {
+		return new DateTimeZone( 'Asia/Dhaka' );
+	}
+
 	/**
 	 * The chosen period.
 	 *
@@ -66,7 +71,7 @@ class BDC_Reports {
 	 */
 	private static function period() {
 		// phpcs:disable WordPress.Security.NonceVerification
-		$zone  = wp_timezone();
+		$zone  = self::zone();
 		$today = new DateTimeImmutable( 'today', $zone );
 		$range = isset( $_GET['range'] ) ? sanitize_key( $_GET['range'] ) : '30';
 		$valid = function ( $key ) {
@@ -122,6 +127,7 @@ class BDC_Reports {
 			'cod_out'       => 0.0,
 			'fees'          => 0.0,
 			'fees_known'    => 0,
+			'estimated'     => 0,
 		);
 	}
 
@@ -166,6 +172,9 @@ class BDC_Reports {
 					'status'      => $shipment['status'] ? $shipment['status'] : 'sent',
 					'raw_status'  => $shipment['courier_status'],
 					'cod'         => (float) $shipment['cod'],
+					'estimated'   => ! empty( $shipment['cod_estimated'] ),
+					'collected'   => '' === (string) $shipment['collected'] ? null : (float) $shipment['collected'],
+					'manual'      => false,
 					'fee'         => '' === (string) $shipment['delivery_fee'] ? null : (float) $shipment['delivery_fee'],
 					'sent_at'     => (int) $shipment['sent_at'],
 					'name'        => (string) ( $shipment['details']['recipient_name'] ?? $order->get_formatted_billing_full_name() ),
@@ -194,7 +203,7 @@ class BDC_Reports {
 			$report['couriers'][ $id ] = self::blank();
 		}
 
-		$zone = wp_timezone();
+		$zone = self::zone();
 		$day  = new DateTimeImmutable( $period['from'], $zone );
 		$last = new DateTimeImmutable( $period['to'], $zone );
 		while ( $day <= $last && count( $report['days'] ) < 366 ) {
@@ -205,15 +214,18 @@ class BDC_Reports {
 		foreach ( $rows as $row ) {
 			foreach ( array( &$report['couriers'][ $row['courier'] ], &$report['total'] ) as &$sum ) {
 				++$sum['sent'];
-				$sum['cod_all'] += $row['cod'];
+				$sum['cod_all']   += $row['cod'];
+				$sum['estimated'] += $row['estimated'] ? 1 : 0;
 
 				if ( 'delivered' === $row['status'] ) {
 					++$sum['delivered'];
-					$sum['cod_collected'] += $row['cod'];
+					$sum['cod_collected'] += null === $row['collected'] ? $row['cod'] : $row['collected'];
 				} elseif ( 'partial' === $row['status'] ) {
 					++$sum['partial'];
+					$sum['cod_collected'] += (float) $row['collected'];
 				} elseif ( in_array( $row['status'], array( 'returned', 'cancelled' ), true ) ) {
 					++$sum['returned'];
+					$sum['cod_collected'] += (float) $row['collected']; // A paid return.
 				} else {
 					if ( 'hold' === $row['status'] ) {
 						++$sum['hold'];
@@ -230,7 +242,7 @@ class BDC_Reports {
 			}
 			unset( $sum );
 
-			$date = wp_date( 'Y-m-d', $row['sent_at'] );
+			$date = wp_date( 'Y-m-d', $row['sent_at'], self::zone() );
 			if ( isset( $report['days'][ $date ][ $row['courier'] ] ) ) {
 				++$report['days'][ $date ][ $row['courier'] ];
 			}
@@ -300,135 +312,305 @@ class BDC_Reports {
 	}
 
 	/**
-	 * Pathao account totals over every Pathao parcel sent from this shop.
-	 * Pathao's API has no balance or payment endpoint, so this is worked out
-	 * from the parcels themselves.
-	 *
-	 * @param bool $update Ask Pathao for the latest status of open parcels first.
-	 * @return array
+	 * Every Pathao parcel of the period, the shop's own and the ones entered in
+	 * Pathao, grouped the way Pathao's dashboard does.
 	 */
-	public static function pathao_account( $update = false ) {
-		$account = array(
-			'updated'       => 0,
-			'failed'        => 0,
-			'error'         => '',
-			'sent'          => 0,
-			'delivered'     => 0,
-			'returned'      => 0,
-			'open'          => 0,
-			'cod_collected' => 0.0,
-			'cod_out'       => 0.0,
-			'fees'          => 0.0,
-			'checked_at'    => time(),
+	private static function pathao_groups( array $rows ) {
+		$groups = array_fill_keys(
+			array( 'all', 'delivered', 'active', 'hold', 'return', 'paid_return', 'partial', 'exchange', 'other' ),
+			array(
+				'count'  => 0,
+				'amount' => 0.0,
+			)
 		);
-		$courier = BDC_Couriers::get( 'pathao' );
-		$started = time();
-		$page    = 1;
+		$totals = array(
+			'manual'    => 0,
+			'collected' => 0.0,
+			'out'       => 0.0,
+			'fees'      => 0.0,
+			'estimated' => 0,
+		);
 
-		do {
-			$orders = BDC_Shipment::query_orders(
-				array(
-					array(
-						'key'   => '_bdc_courier',
-						'value' => 'pathao',
-					),
-				),
-				array(
-					'limit'   => 200,
-					'page'    => $page,
-					'orderby' => 'date',
-					'order'   => 'DESC',
-				)
-			);
+		foreach ( $rows as $row ) {
+			$raw = strtolower( trim( preg_replace( '/[^a-z0-9]+/i', '_', $row['raw_status'] ), '_' ) );
+			if ( in_array( $raw, array( 'paid_return', 'exchange' ), true ) ) {
+				$group = $raw;
+			} elseif ( 'returned' === $row['status'] ) {
+				$group = 'return';
+			} elseif ( 'cancelled' === $row['status'] ) {
+				$group = 'other';
+			} elseif ( in_array( $row['status'], array( 'delivered', 'partial', 'hold' ), true ) ) {
+				$group = $row['status'];
+			} else {
+				$group = 'active';
+			}
 
-			foreach ( $orders as $order ) {
-				$shipment = BDC_Shipment::get( $order );
-				if ( ! $shipment || 'pathao' !== $shipment['courier'] ) {
-					continue;
-				}
-
-				// Refresh a limited number of open parcels, so the page answers quickly.
-				if ( $update && $courier && BDC_Shipment::is_open( $shipment ) && '' !== $shipment['consignment_id'] && '' === $account['error'] && $account['updated'] + $account['failed'] < 25 && time() - $started < 20 ) {
-					$result = $courier->fetch_status( $shipment );
-					if ( is_wp_error( $result ) ) {
-						++$account['failed'];
-						if ( in_array( $result->get_error_code(), array( 'bdc_auth', 'bdc_not_connected', 'bdc_network' ), true ) ) {
-							$account['error'] = $result->get_error_message();
-						}
-					} else {
-						$after = BDC_Shipment::update_status( $order, $result['courier_status'], $result );
-						++$account['updated'];
-						$shipment = $after ? $after : $shipment;
-					}
-				}
-
-				$cod = (float) $shipment['cod'];
-				++$account['sent'];
-				if ( in_array( $shipment['status'], array( 'delivered', 'partial' ), true ) ) {
-					++$account['delivered'];
-					// As on the rest of the page: a partial delivery's real amount is not known.
-					$account['cod_collected'] += 'delivered' === $shipment['status'] ? $cod : 0;
-				} elseif ( in_array( $shipment['status'], array( 'returned', 'cancelled' ), true ) ) {
-					++$account['returned'];
-				} else {
-					++$account['open'];
-					$account['cod_out'] += $cod;
-				}
-				if ( ! BDC_Shipment::is_open( $shipment ) && '' !== (string) $shipment['delivery_fee'] ) {
-					$account['fees'] += (float) $shipment['delivery_fee'];
+			// Cash really collected where Pathao has told it; otherwise what was to be collected.
+			$cod = (float) $row['cod'];
+			if ( in_array( $group, array( 'delivered', 'exchange' ), true ) ) {
+				$amount               = null === $row['collected'] ? $cod : $row['collected'];
+				$totals['collected'] += $amount;
+			} elseif ( in_array( $group, array( 'partial', 'paid_return' ), true ) ) {
+				$amount               = (float) $row['collected'];
+				$totals['collected'] += $amount;
+			} else {
+				$amount = $cod;
+				if ( in_array( $group, array( 'active', 'hold' ), true ) ) {
+					$totals['out'] += $cod;
 				}
 			}
 
-			++$page;
-		} while ( 200 === count( $orders ) && $page <= 50 );
+			// Like Pathao's dashboard, the total leaves cancelled parcels out.
+			foreach ( 'other' === $group ? array( $group ) : array( 'all', $group ) as $key ) {
+				++$groups[ $key ]['count'];
+				$groups[ $key ]['amount'] += $amount;
+			}
+			$totals['manual']    += $row['manual'] && 'other' !== $group ? 1 : 0;
+			$totals['fees']      += (float) $row['fee'];
+			$totals['estimated'] += $row['estimated'] ? 1 : 0;
+		}
 
-		return $account;
+		return array( $groups, $totals );
 	}
 
-	/** Inside of the Pathao account card. */
-	public static function pathao_account_html( array $account ) {
+	/** Inside of the Pathao account card: Pathao's own invoice totals, or the ones typed in. Nothing from shop orders. */
+	public static function pathao_account_html( $from, $to, $fresh = false ) {
+		$courier = BDC_Couriers::get( 'pathao' );
+		$totals  = $courier->invoice_totals( $from, $to, $fresh );
+		$ever    = is_wp_error( $totals ) ? null : $courier->invoice_totals( '', '', $fresh );
+		$typed   = get_option( 'bdc_pathao_typed' );
+		$live    = ! is_wp_error( $totals );
+		$shown   = $live ? $totals : ( is_array( $typed ) ? $typed : null );
+		$money   = function ( $amount ) {
+			return html_entity_decode( get_woocommerce_currency_symbol( 'BDT' ), ENT_QUOTES, 'UTF-8' ) . ' ' . number_format_i18n( $amount, floor( $amount ) === (float) $amount ? 0 : 2 );
+		};
+		$labels  = array(
+			'collected'  => array( __( 'Total collected', 'bd-courier' ), 'money-alt', 'good' ),
+			'receivable' => array( __( 'Total receivable', 'bd-courier' ), 'clock', 'warn' ),
+			'received'   => array( __( 'Total received', 'bd-courier' ), 'yes-alt', 'good' ),
+			'fee'        => array( __( 'Total fee', 'bd-courier' ), 'tag', '' ),
+		);
+
 		ob_start();
-		?>
-		<div class="bdc-sf-account__stats">
-			<?php
-			self::stat( 'money-alt', __( 'Cash collected', 'bd-courier' ), BDC_View::money( $account['cod_collected'] ), sprintf( /* translators: %d: number of parcels */ _n( 'from %d delivered parcel', 'from %d delivered parcels', $account['delivered'], 'bd-courier' ), $account['delivered'] ), 'good' );
-			self::stat( 'tag', __( 'Delivery fees', 'bd-courier' ), BDC_View::money( $account['fees'] ), __( 'on finished parcels', 'bd-courier' ) );
-			self::stat( 'yes-alt', __( 'Due to you', 'bd-courier' ), BDC_View::money( max( 0, $account['cod_collected'] - $account['fees'] ) ), __( 'cash collected minus fees, before payouts', 'bd-courier' ), 'good' );
-			self::stat( 'clock', __( 'Cash still out', 'bd-courier' ), BDC_View::money( $account['cod_out'] ), sprintf( /* translators: %d: number of parcels */ _n( '%d parcel on the way', '%d parcels on the way', $account['open'], 'bd-courier' ), $account['open'] ), 'warn' );
+		self::pathao_orders_html( $courier->order_stats( $from, $to, $fresh ), $from, $to, $money );
+		echo '<h3 class="bdc-pathao-heading">' . esc_html(
+			$live
+				/* translators: 1: first date, 2: last date */
+				? sprintf( __( 'Invoices from %1$s to %2$s', 'bd-courier' ), self::day( $from ), self::day( $to ) )
+				: __( 'All invoices, all time', 'bd-courier' )
+		) . '</h3>';
+		if ( $shown ) {
+			echo '<div class="bdc-pathao-grid">';
+			foreach ( $labels as $key => $label ) {
+				self::stat( $label[1], $label[0], $money( (float) $shown[ $key ] ), '', $label[2] );
+			}
+			echo '</div><p class="bdc-sf-account__note">';
+			if ( $live ) {
+				/* translators: %s: time ago */
+				echo esc_html( sprintf( __( 'From Pathao\'s Invoice page, by invoice date, checked %s ago.', 'bd-courier' ), human_time_diff( $totals['checked_at'] ) ) );
+				if ( $ever && ! is_wp_error( $ever ) ) {
+					/* translators: 1: collected, 2: receivable, 3: received, 4: fee */
+					echo '<br><strong>' . esc_html( sprintf( __( 'All time: collected %1$s, receivable %2$s, received %3$s, fee %4$s.', 'bd-courier' ), $money( $ever['collected'] ), $money( $ever['receivable'] ), $money( $ever['received'] ), $money( $ever['fee'] ) ) ) . '</strong>';
+				}
+			} else {
+				/* translators: %s: date and time */
+				echo esc_html( sprintf( __( 'Typed in from Pathao\'s Invoice page on %s. They do not update by themselves.', 'bd-courier' ), wp_date( get_option( 'date_format' ) . ' ' . get_option( 'time_format' ), $typed['at'], self::zone() ) ) );
+			}
+			echo '</p>';
+		}
+		if ( ! $live ) {
 			?>
-		</div>
-		<?php if ( '' !== $account['error'] ) : ?>
-			<p class="bdc-score__error"><?php echo esc_html( $account['error'] ); ?></p>
+			<p class="bdc-pathao-connect"><?php echo esc_html( $totals->get_error_message() ); ?></p>
+			<details class="bdc-pathao-manual" <?php echo $shown ? '' : 'open'; ?>>
+				<summary><?php esc_html_e( 'Type in the totals from Pathao\'s Invoice page', 'bd-courier' ); ?></summary>
+				<form class="bdc-pathao-typed">
+					<?php foreach ( $labels as $key => $label ) : ?>
+						<label><span><?php echo esc_html( $label[0] ); ?></span><input type="text" inputmode="decimal" required name="<?php echo esc_attr( $key ); ?>" value="<?php echo esc_attr( is_array( $typed ) ? $typed[ $key ] : '' ); ?>"></label>
+					<?php endforeach; ?>
+					<button type="submit" class="button button-primary"><?php esc_html_e( 'Save totals', 'bd-courier' ); ?></button>
+				</form>
+			</details>
+			<?php
+		}
+		?>
+		<p class="bdc-sf-account__note"><a href="https://merchant.pathao.com/courier/invoices/list" target="_blank" rel="noopener"><?php esc_html_e( 'Open Pathao invoices', 'bd-courier' ); ?></a></p>
+		<?php
+		return ob_get_clean();
+	}
+
+	/** A date (Y-m-d) as people read it. */
+	private static function day( $date ) {
+		return wp_date( get_option( 'date_format' ), ( new DateTimeImmutable( $date, self::zone() ) )->getTimestamp(), self::zone() );
+	}
+
+	/** Pathao's own parcel counts between two dates. */
+	private static function pathao_orders_html( $stats, $from, $to, $money ) {
+		/* translators: 1: first date, 2: last date */
+		echo '<h3 class="bdc-pathao-heading">' . esc_html( sprintf( __( 'Parcels from %1$s to %2$s', 'bd-courier' ), self::day( $from ), self::day( $to ) ) ) . '</h3>';
+		if ( is_wp_error( $stats ) ) {
+			echo '<p class="bdc-pathao-connect">' . esc_html( $stats->get_error_message() ) . '</p>';
+			return;
+		}
+		echo '<div class="bdc-pathao-grid">';
+		foreach ( array(
+			'all'         => array( __( 'Total orders', 'bd-courier' ), 'archive', '' ),
+			'delivered'   => array( __( 'Delivered', 'bd-courier' ), 'yes-alt', 'good' ),
+			'active'      => array( __( 'Active deliveries', 'bd-courier' ), 'car', '' ),
+			'hold'        => array( __( 'On hold', 'bd-courier' ), 'clock', 'warn' ),
+			'return'      => array( __( 'Regular return', 'bd-courier' ), 'undo', '' ),
+			'paid_return' => array( __( 'Paid return', 'bd-courier' ), 'undo', '' ),
+			'partial'     => array( __( 'Partial return', 'bd-courier' ), 'undo', '' ),
+			'exchange'    => array( __( 'Exchange', 'bd-courier' ), 'randomize', '' ),
+		) as $key => $label ) {
+			self::stat( $label[1], $label[0], number_format_i18n( $stats[ $key ]['count'] ), $money( $stats[ $key ]['amount'] ), $label[2] );
+		}
+		echo '</div><p class="bdc-sf-account__note">';
+		/* translators: 1: pending parcels, 2: other parcels, 3: time ago */
+		echo esc_html( sprintf( __( 'Pending: %1$s. Others (lost, damaged): %2$s. From Pathao\'s dashboard, checked %3$s ago.', 'bd-courier' ), number_format_i18n( $stats['pending']['count'] ), number_format_i18n( $stats['other']['count'] ), human_time_diff( $stats['checked_at'] ) ) );
+		echo '</p>';
+	}
+
+	/** Parcels entered in Pathao, as its webhook reports them. */
+	private static function pathao_manual_html( array $manual ) {
+		$since   = BDC_Pathao_Parcels::since();
+		$courier = BDC_Couriers::get( 'pathao' );
+		?>
+		<h2><?php esc_html_e( 'Parcels entered in Pathao', 'bd-courier' ); ?></h2>
+		<?php if ( ! $since ) : ?>
+			<p class="bdc-pathao-connect">
+				<?php esc_html_e( 'Connect Pathao\'s webhook to see the parcels you enter in Pathao.', 'bd-courier' ); ?>
+				<a href="<?php echo esc_url( admin_url( 'admin.php?page=bd-courier-settings&tab=pathao' ) ); ?>"><?php esc_html_e( 'Connect it', 'bd-courier' ); ?></a>
+			</p>
+			<?php
+			return;
+		endif;
+		if ( $manual ) :
+			list( $groups, $totals ) = self::pathao_groups( $manual );
+			?>
+			<div class="bdc-pathao-grid">
+				<?php
+				self::stat( 'archive', __( 'Parcels', 'bd-courier' ), number_format_i18n( $groups['all']['count'] ) );
+				self::stat( 'yes-alt', __( 'Delivered', 'bd-courier' ), number_format_i18n( $groups['delivered']['count'] ), '', 'good' );
+				self::stat( 'money-alt', __( 'Cash collected', 'bd-courier' ), BDC_View::money( $totals['collected'] ), __( 'as reported by Pathao', 'bd-courier' ), 'good' );
+				self::stat( 'car', __( 'On the way', 'bd-courier' ), number_format_i18n( $groups['active']['count'] + $groups['hold']['count'] ) );
+				?>
+			</div>
+			<details class="bdc-pathao-manual">
+				<summary><?php esc_html_e( 'Show the parcels', 'bd-courier' ); ?></summary>
+				<div class="bdc-table-scroll">
+					<table class="bdc-reports__table">
+						<thead>
+							<tr>
+								<th><?php esc_html_e( 'Consignment ID', 'bd-courier' ); ?></th>
+								<th><?php esc_html_e( 'Sent', 'bd-courier' ); ?></th>
+								<th><?php esc_html_e( 'Status', 'bd-courier' ); ?></th>
+								<th class="bdc-col-money"><?php esc_html_e( 'Collected', 'bd-courier' ); ?></th>
+							</tr>
+						</thead>
+						<tbody>
+							<?php foreach ( $manual as $row ) : ?>
+								<tr>
+									<td><a href="<?php echo esc_url( $courier->panel_url( array( 'consignment_id' => $row['consignment'] ) ) ); ?>" target="_blank" rel="noopener"><?php echo esc_html( $row['consignment'] ); ?></a></td>
+									<td><?php echo esc_html( wp_date( get_option( 'date_format' ), $row['sent_at'], self::zone() ) ); ?></td>
+									<td><?php echo esc_html( '' !== $row['raw_status'] ? $courier->status_label( $row['raw_status'] ) : BDC_Statuses::label( $row['status'] ) ); ?></td>
+									<td class="bdc-col-money"><?php echo null === $row['collected'] ? '&mdash;' : esc_html( BDC_View::money( $row['collected'] ) ); ?></td>
+								</tr>
+							<?php endforeach; ?>
+						</tbody>
+					</table>
+				</div>
+			</details>
 		<?php endif; ?>
 		<p class="bdc-sf-account__note">
 			<?php
-			if ( $account['updated'] || $account['failed'] ) {
-				$asked = $account['updated'] + $account['failed'];
-				echo esc_html(
-					sprintf(
-						/* translators: %d: number of parcels */
-						_n( 'Updated %d parcel on the way from Pathao.', 'Updated %d parcels on the way from Pathao.', $asked, 'bd-courier' ),
-						$asked
-					)
-				) . ' ';
-				if ( $account['failed'] ) {
-					/* translators: %d: number of parcels */
-					echo esc_html( sprintf( _n( '%d could not be checked.', '%d could not be checked.', $account['failed'], 'bd-courier' ), $account['failed'] ) ) . ' ';
-				}
-			}
-			echo esc_html(
-				sprintf(
-					/* translators: %d: number of parcels */
-					_n( 'All time, worked out from %d Pathao parcel sent from this shop.', 'All time, worked out from %d Pathao parcels sent from this shop.', $account['sent'], 'bd-courier' ),
-					$account['sent']
-				)
-			);
-			echo ' ' . esc_html__( 'Pathao does not share your balance or payouts through its API; see them in the Pathao merchant panel.', 'bd-courier' );
+			/* translators: %s: date */
+			echo esc_html( sprintf( __( 'Counted from %s, when Pathao\'s webhook was connected. Older ones are only in the account totals above.', 'bd-courier' ), wp_date( get_option( 'date_format' ), $since, self::zone() ) ) );
 			?>
-			<a href="https://merchant.pathao.com/" target="_blank" rel="noopener"><?php esc_html_e( 'Open Pathao', 'bd-courier' ); ?></a>
 		</p>
 		<?php
-		return ob_get_clean();
+	}
+
+	/**
+	 * Ask Pathao for the latest status of parcels on the way. A limited number at a time, so the page answers quickly.
+	 *
+	 * @return string What happened, as HTML.
+	 */
+	public static function pathao_update() {
+		$courier = BDC_Couriers::get( 'pathao' );
+		$started = time();
+		$done    = 0;
+		$failed  = 0;
+		$error   = '';
+		$jobs    = array();
+
+		$orders = BDC_Shipment::query_orders(
+			array(
+				'relation' => 'AND',
+				array(
+					'key'   => '_bdc_courier',
+					'value' => 'pathao',
+				),
+				array(
+					'key'     => '_bdc_status',
+					'value'   => array( 'delivered', 'partial', 'returned', 'cancelled' ),
+					'compare' => 'NOT IN',
+				),
+			),
+			array(
+				'limit'   => 25,
+				'orderby' => 'date',
+				'order'   => 'DESC',
+			)
+		);
+		foreach ( $orders as $order ) {
+			$shipment = BDC_Shipment::get( $order );
+			if ( $shipment && 'pathao' === $shipment['courier'] && '' !== $shipment['consignment_id'] ) {
+				$jobs[] = array( $shipment['consignment_id'], $order );
+			}
+		}
+		foreach ( BDC_Pathao_Parcels::open( 25 - count( $jobs ) ) as $id ) {
+			$jobs[] = array( $id, null );
+		}
+
+		foreach ( $jobs as $job ) {
+			if ( '' !== $error || time() - $started >= 20 ) {
+				break;
+			}
+			$result = $courier->fetch_status( array( 'consignment_id' => $job[0] ) );
+			if ( is_wp_error( $result ) ) {
+				++$failed;
+				if ( in_array( $result->get_error_code(), array( 'bdc_auth', 'bdc_not_connected', 'bdc_network' ), true ) ) {
+					$error = $result->get_error_message();
+				}
+				continue;
+			}
+			++$done;
+			if ( $job[1] ) {
+				BDC_Shipment::update_status( $job[1], $result['courier_status'], $result );
+			} else {
+				BDC_Pathao_Parcels::record( $job[0], $result['courier_status'], array( 'fee' => $result['delivery_fee'] ) );
+			}
+		}
+
+		if ( '' !== $error ) {
+			return '<p class="bdc-score__error">' . esc_html( $error ) . '</p>';
+		}
+		/* translators: %d: number of parcels */
+		$text = sprintf( _n( 'Updated %d parcel on the way from Pathao.', 'Updated %d parcels on the way from Pathao.', $done, 'bd-courier' ), $done );
+		if ( $failed ) {
+			/* translators: %d: number of parcels */
+			$text .= ' ' . sprintf( _n( '%d could not be checked.', '%d could not be checked.', $failed, 'bd-courier' ), $failed );
+		}
+		return '<p class="bdc-sf-account__note">' . esc_html( $text ) . '</p>';
+	}
+
+	/** Says how many cash amounts come from the order instead of from what was sent to the courier. */
+	private static function estimated_note( $count ) {
+		return $count ? sprintf(
+			/* translators: %d: number of parcels */
+			_n( 'The cash of %d parcel sent with another plugin is taken from its order total.', 'The cash of %d parcels sent with another plugin is taken from their order totals.', $count, 'bd-courier' ),
+			$count
+		) : '';
 	}
 
 	/** Steadfast first, then Pathao, as on the comparison table. */
@@ -452,7 +634,8 @@ class BDC_Reports {
 
 	public static function render() {
 		$period   = self::period();
-		$report   = self::summarise( self::parcels( $period ), $period );
+		$rows     = self::parcels( $period );
+		$report   = self::summarise( $rows, $period );
 		$couriers = self::couriers();
 		$current  = self::current();
 		$tabs     = self::tabs();
@@ -523,8 +706,8 @@ class BDC_Reports {
 					sprintf(
 						/* translators: 1: start date, 2: end date */
 						__( 'Parcels sent from %1$s to %2$s.', 'bd-courier' ),
-						wp_date( $format, $period['start'] ),
-						wp_date( $format, $period['end'] )
+						wp_date( $format, $period['start'], self::zone() ),
+						wp_date( $format, $period['end'], self::zone() )
 					)
 				);
 				?>
@@ -555,13 +738,13 @@ class BDC_Reports {
 			$pathao = BDC_Couriers::get( 'pathao' );
 			if ( 'pathao' === $current && $pathao && $pathao->is_active() ) :
 				?>
-				<section class="bdc-sf-account bdc-pathao-account" data-courier="pathao" aria-live="polite">
+				<section class="bdc-sf-account bdc-pathao-account" data-courier="pathao" data-from="<?php echo esc_attr( $period['from'] ); ?>" data-to="<?php echo esc_attr( $period['to'] ); ?>" aria-live="polite">
 					<header class="bdc-sf-account__head">
 						<span class="bdc-sf-account__title">
 							<?php echo BDC_View::badge( $pathao ); // phpcs:ignore WordPress.Security.EscapeOutput ?>
 							<?php esc_html_e( 'Your Pathao account', 'bd-courier' ); ?>
 						</span>
-						<button type="button" class="button bdc-sf-account__refresh" title="<?php esc_attr_e( 'Ask Pathao for the latest status of parcels still on the way', 'bd-courier' ); ?>"><span class="dashicons dashicons-update" aria-hidden="true"></span><?php esc_html_e( 'Update from Pathao', 'bd-courier' ); ?></button>
+						<button type="button" class="button bdc-sf-account__refresh" title="<?php esc_attr_e( 'Ask Pathao for the latest totals, and the status of parcels still on the way', 'bd-courier' ); ?>"><span class="dashicons dashicons-update" aria-hidden="true"></span><?php esc_html_e( 'Update from Pathao', 'bd-courier' ); ?></button>
 					</header>
 					<div class="bdc-sf-account__body">
 						<div class="bdc-score-skeleton" aria-busy="true">
@@ -570,6 +753,11 @@ class BDC_Reports {
 						</div>
 					</div>
 				</section>
+			<?php endif; ?>
+
+			<?php if ( 'pathao' === $current ) : ?>
+				<?php self::pathao_manual_html( BDC_Pathao_Parcels::between( $period['start'], $period['end'] ) ); ?>
+				<h2><?php esc_html_e( 'Website parcels only', 'bd-courier' ); ?></h2>
 			<?php endif; ?>
 
 			<?php if ( ! $total['sent'] ) : ?>
@@ -668,7 +856,9 @@ class BDC_Reports {
 				<?php self::chart( $report['days'], $couriers ); ?>
 
 				<p class="bdc-reports__notes">
-					<?php esc_html_e( 'How these are counted: delivery success looks only at parcels that have finished (delivered, partly delivered, returned or cancelled). Partial deliveries are left out of the cash figures, because the amount actually collected is not known. Delivery fees are included only where the courier has reported the fee.', 'bd-courier' ); ?>
+					<?php esc_html_e( 'How these are counted: delivery success looks only at parcels that have finished (delivered, partly delivered, returned or cancelled). Partial deliveries are left out of the cash figures, unless the courier has told how much was collected. Delivery fees are included only where the courier has reported the fee.', 'bd-courier' ); ?>
+					<?php esc_html_e( 'The period goes by the day a parcel was sent, so it will not match a courier invoice for the same dates.', 'bd-courier' ); ?>
+					<?php echo esc_html( self::estimated_note( $total['estimated'] ) ); ?>
 				</p>
 
 			<?php endif; ?>
@@ -724,13 +914,13 @@ class BDC_Reports {
 						}
 						$stamp = strtotime( $date . ' 12:00:00' );
 						?>
-						<div class="bdc-chart__day" title="<?php echo esc_attr( wp_date( 'j M', $stamp ) . ' — ' . implode( ', ', $parts ) ); ?>">
+						<div class="bdc-chart__day" title="<?php echo esc_attr( wp_date( 'j M', $stamp, self::zone() ) . ' — ' . implode( ', ', $parts ) ); ?>">
 							<div class="bdc-chart__bars">
 								<?php foreach ( $counts as $id => $count ) : ?>
 									<i class="bdc-chart__bar bdc-chart__bar--<?php echo esc_attr( $id ); ?>" style="height: <?php echo esc_attr( round( $count / $top * 100, 1 ) ); ?>%;"></i>
 								<?php endforeach; ?>
 							</div>
-							<span class="bdc-chart__date"><?php echo 0 === $i % $step ? esc_html( wp_date( 'j M', $stamp ) ) : '&nbsp;'; ?></span>
+							<span class="bdc-chart__date"><?php echo 0 === $i % $step ? esc_html( wp_date( 'j M', $stamp, self::zone() ) ) : '&nbsp;'; ?></span>
 						</div>
 						<?php ++$i; ?>
 					<?php endforeach; ?>
@@ -750,6 +940,9 @@ class BDC_Reports {
 
 		$period = self::period();
 		$rows   = self::parcels( $period );
+		if ( 'pathao' === self::current() ) {
+			$rows = array_merge( $rows, BDC_Pathao_Parcels::between( $period['start'], $period['end'] ) );
+		}
 
 		nocache_headers();
 		header( 'Content-Type: text/csv; charset=utf-8' );
@@ -767,6 +960,9 @@ class BDC_Reports {
 				__( 'Parcel status', 'bd-courier' ),
 				__( 'Courier status', 'bd-courier' ),
 				__( 'Cash to collect', 'bd-courier' ),
+				__( 'Cash taken from order total', 'bd-courier' ),
+				__( 'Cash collected', 'bd-courier' ),
+				__( 'Entered in Pathao', 'bd-courier' ),
 				__( 'Delivery fee', 'bd-courier' ),
 				__( 'Sent', 'bd-courier' ),
 				__( 'Customer', 'bd-courier' ),
@@ -787,8 +983,11 @@ class BDC_Reports {
 						BDC_Statuses::label( $row['status'] ),
 						$courier->status_label( $row['raw_status'] ),
 						$row['cod'],
+						$row['estimated'] ? __( 'Yes', 'bd-courier' ) : '',
+						null === $row['collected'] ? '' : $row['collected'],
+						$row['manual'] ? __( 'Yes', 'bd-courier' ) : '',
 						null === $row['fee'] ? '' : $row['fee'],
-						wp_date( 'Y-m-d H:i', $row['sent_at'] ),
+						wp_date( 'Y-m-d H:i', $row['sent_at'], self::zone() ),
 						$row['name'],
 						$row['phone'],
 					)
