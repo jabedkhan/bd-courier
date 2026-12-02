@@ -256,14 +256,34 @@ class BDC_Reports {
 	 * recent payments to the shop when Steadfast shares them.
 	 */
 	public static function steadfast_account_html( array $account ) {
+		// Steadfast's times are Bangladesh times already: shown as they are.
+		$when = function ( $date, $time = true ) {
+			$stamp = '' !== $date ? strtotime( $date . ' UTC' ) : false;
+			return $stamp ? wp_date( $time && strlen( $date ) > 10 ? 'j M Y, h:i A' : 'j M Y', $stamp, new DateTimeZone( 'UTC' ) ) : $date;
+		};
+
+		// The latest one really paid; a statement may still be waiting.
+		$last = null;
+		foreach ( $account['payments'] as $payment ) {
+			if ( '' !== $payment['paid_at'] || 'paid' === strtolower( $payment['status'] ) ) {
+				$last = $payment;
+				break;
+			}
+		}
+		if ( ! $last && $account['payments'] ) {
+			$last = $account['payments'][0];
+		}
+
 		ob_start();
 		?>
 		<div class="bdc-sf-account__stats">
 			<?php
 			self::stat( 'money-alt', __( 'Current balance', 'bd-courier' ), BDC_View::money( (float) $account['balance'] ), __( 'held by Steadfast for your shop', 'bd-courier' ), 'good' );
-			if ( $account['payments'] ) {
-				$last = $account['payments'][0];
-				self::stat( 'yes-alt', __( 'Last payment', 'bd-courier' ), BDC_View::money( (float) $last['amount'] ), $last['date'] ? $last['date'] : __( 'from Steadfast', 'bd-courier' ) );
+			if ( $last ) {
+				$hint = '' !== $last['paid_at'] ? $when( $last['paid_at'], false ) : $when( $last['date'], false );
+				/* translators: %s: amount */
+				$hint .= null === $last['total'] ? '' : ' · ' . sprintf( __( 'from %s collected', 'bd-courier' ), BDC_View::money( $last['amount'] ) );
+				self::stat( 'yes-alt', null === $last['total'] ? __( 'Last payment, before charges', 'bd-courier' ) : __( 'Last payment', 'bd-courier' ), BDC_View::money( null === $last['total'] ? $last['amount'] : $last['total'] ), $hint );
 			}
 			?>
 		</div>
@@ -273,19 +293,33 @@ class BDC_Reports {
 				<table class="bdc-reports__table bdc-sf-account__payments">
 					<thead>
 						<tr>
-							<th><?php esc_html_e( 'Payment', 'bd-courier' ); ?></th>
+							<th><?php esc_html_e( 'Statement', 'bd-courier' ); ?></th>
 							<th><?php esc_html_e( 'Date', 'bd-courier' ); ?></th>
+							<th class="bdc-col-money"><?php esc_html_e( 'Collected', 'bd-courier' ); ?></th>
+							<th class="bdc-col-money"><?php esc_html_e( 'Delivery bill', 'bd-courier' ); ?></th>
+							<th class="bdc-col-money"><?php esc_html_e( 'COD charge', 'bd-courier' ); ?></th>
+							<th class="bdc-col-money"><?php esc_html_e( 'You receive', 'bd-courier' ); ?></th>
 							<th><?php esc_html_e( 'Status', 'bd-courier' ); ?></th>
-							<th class="bdc-col-money"><?php esc_html_e( 'Amount', 'bd-courier' ); ?></th>
 						</tr>
 					</thead>
 					<tbody>
-						<?php foreach ( $account['payments'] as $payment ) : ?>
+						<?php
+						foreach ( $account['payments'] as $payment ) :
+							$known = null !== $payment['total'] && null !== $payment['charges'];
+							?>
 							<tr>
-								<td><?php echo esc_html( '' !== $payment['id'] ? '#' . $payment['id'] : '—' ); ?></td>
-								<td><?php echo esc_html( '' !== $payment['date'] ? $payment['date'] : '—' ); ?></td>
-								<td><?php echo esc_html( '' !== $payment['status'] ? ucwords( str_replace( '_', ' ', $payment['status'] ) ) : '—' ); ?></td>
-								<td class="bdc-col-money"><?php echo esc_html( BDC_View::money( (float) $payment['amount'] ) ); ?></td>
+								<td><?php echo esc_html( '' === $payment['id'] ? '—' : ( ctype_digit( $payment['id'] ) ? '#' : '' ) . $payment['id'] ); ?></td>
+								<td><?php echo esc_html( '' !== $payment['date'] ? $when( $payment['date'] ) : '—' ); ?></td>
+								<td class="bdc-col-money"><?php echo esc_html( BDC_View::money( $payment['amount'] ) ); ?></td>
+								<td class="bdc-col-money"><?php echo esc_html( $known ? BDC_View::money( $payment['amount'] - $payment['charges'] - $payment['total'] ) : '—' ); ?></td>
+								<td class="bdc-col-money"><?php echo esc_html( null !== $payment['charges'] ? BDC_View::money( $payment['charges'] ) : '—' ); ?></td>
+								<td class="bdc-col-money"><strong><?php echo esc_html( null !== $payment['total'] ? BDC_View::money( $payment['total'] ) : '—' ); ?></strong></td>
+								<td>
+									<?php
+									echo esc_html( '' !== $payment['status'] ? ucwords( str_replace( '_', ' ', $payment['status'] ) ) : '—' );
+									echo esc_html( '' !== $payment['paid_at'] ? ' · ' . $when( $payment['paid_at'], false ) : '' );
+									?>
+								</td>
 							</tr>
 						<?php endforeach; ?>
 					</tbody>
@@ -302,7 +336,13 @@ class BDC_Reports {
 					human_time_diff( (int) $account['checked_at'] )
 				)
 			);
-			if ( ! $account['payments'] ) {
+			if ( $account['count'] > count( $account['payments'] ) ) {
+				/* translators: 1: rows shown, 2: all statements */
+				echo ' ' . esc_html( sprintf( __( 'Showing the newest %1$s of %2$s statements.', 'bd-courier' ), number_format_i18n( count( $account['payments'] ) ), number_format_i18n( $account['count'] ) ) );
+			}
+			if ( $account['problem'] ) {
+				echo ' ' . esc_html__( 'The payment history could not be read just now. Please refresh in a minute.', 'bd-courier' );
+			} elseif ( ! $account['payments'] ) {
 				echo ' ' . esc_html__( 'Steadfast does not share the payment history for this account through its API; see it in the Steadfast merchant panel.', 'bd-courier' );
 			}
 			?>

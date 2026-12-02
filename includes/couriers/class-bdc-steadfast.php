@@ -70,15 +70,87 @@ class BDC_Steadfast extends BDC_Courier {
 	}
 
 	/**
-	 * Recent payments from Steadfast to this shop. Steadfast does not publish this
-	 * part of its API, so anything unexpected is treated as "not available".
+	 * The newest payment statements from Steadfast to this shop. Steadfast gives ten to a page
+	 * and may start with the oldest, so the last page is looked up in a few steps. It does not
+	 * publish this part of its API: anything unexpected is treated as "not available".
 	 *
-	 * @return array|WP_Error List of array( id, amount, date, status ).
+	 * @return array|WP_Error rows (newest ten, newest first) and count (all statements).
 	 */
 	public function payments() {
-		$response = $this->api( 'GET', '/payments' );
+		$pages = array();
+		$load  = function ( $number ) use ( &$pages ) {
+			if ( ! isset( $pages[ $number ] ) ) {
+				$pages[ $number ] = $this->payments_page( $number );
+			}
+			return $pages[ $number ];
+		};
+
+		$first = $load( 1 );
+		if ( is_wp_error( $first ) ) {
+			return $first;
+		}
+		if ( ! $first ) {
+			return new WP_Error( 'bdc_payments', __( 'Steadfast does not share payments for this account.', 'bd-courier' ) );
+		}
+
+		// $low has rows, $high has none (or repeats the first page when paging is not supported).
+		$low  = 1;
+		$high = count( $first ) < 10 ? 2 : 0;
+		$next = 2;
+		while ( ! $high || $high - $low > 1 ) {
+			$number = $high ? (int) floor( ( $low + $high ) / 2 ) : $next;
+			$rows   = $load( $number );
+			if ( is_wp_error( $rows ) ) {
+				return $rows;
+			}
+			if ( ! $rows || $rows === $first ) {
+				$high = $number;
+			} else {
+				$low = $number;
+				if ( count( $rows ) < 10 ) {
+					$high = $number + 1;
+				}
+			}
+			$next *= 2;
+			if ( ! $high && $next > 4096 ) {
+				return new WP_Error( 'bdc_busy', __( 'The payment history could not be read.', 'bd-courier' ) );
+			}
+		}
+
+		// The newest ten are on the last two pages, or on the first one, whichever way it is sorted.
+		$all = array();
+		foreach ( array_unique( array( 1, max( 1, $low - 1 ), $low ) ) as $number ) {
+			$rows = $load( $number );
+			if ( is_wp_error( $rows ) ) {
+				return $rows;
+			}
+			$all = array_merge( $all, $rows );
+		}
+		$last  = $load( $low );
+		$count = 10 * ( $low - 1 ) + count( $last );
+
+		$times = array();
+		foreach ( $all as $row ) {
+			$times[] = '' !== $row['date'] ? (int) strtotime( $row['date'] ) : 0;
+		}
+		array_multisort( $times, SORT_DESC, SORT_NUMERIC, array_keys( $all ), SORT_ASC, SORT_NUMERIC, $all );
+
+		return array(
+			'rows'  => array_slice( $all, 0, 10 ),
+			'count' => $count,
+		);
+	}
+
+	/**
+	 * @return array|WP_Error Rows of one page, in Steadfast's order. Empty past the end.
+	 */
+	private function payments_page( $number ) {
+		$response = $this->api( 'GET', '/payments?page=' . (int) $number );
 		if ( is_wp_error( $response ) ) {
 			return $response;
+		}
+		if ( $response['code'] >= 500 || 429 === $response['code'] ) {
+			return new WP_Error( 'bdc_busy', __( 'The payment history could not be read.', 'bd-courier' ) );
 		}
 		if ( $response['code'] >= 300 ) {
 			return new WP_Error( 'bdc_payments', __( 'Steadfast does not share payments for this account.', 'bd-courier' ) );
@@ -86,7 +158,7 @@ class BDC_Steadfast extends BDC_Courier {
 
 		$body = $response['body'];
 		$list = array();
-		foreach ( array( 'data', 'payments', 'results' ) as $key ) {
+		foreach ( array( 'payments', 'data', 'results' ) as $key ) {
 			if ( isset( $body[ $key ] ) && is_array( $body[ $key ] ) ) {
 				$list = $body[ $key ];
 				break;
@@ -96,35 +168,31 @@ class BDC_Steadfast extends BDC_Courier {
 			$list = $list['data']; // Paginated answers keep the rows one level deeper.
 		}
 
+		$text = function ( array $item, array $keys ) {
+			foreach ( $keys as $key ) {
+				if ( isset( $item[ $key ] ) && is_scalar( $item[ $key ] ) && '' !== (string) $item[ $key ] ) {
+					return sanitize_text_field( (string) $item[ $key ] );
+				}
+			}
+			return '';
+		};
 		$rows = array();
 		foreach ( $list as $item ) {
-			if ( ! is_array( $item ) ) {
-				continue;
-			}
-			$amount = self::pick_number( $item, array( 'amount', 'total_amount', 'paid_amount', 'payment_amount', 'net_amount' ) );
+			$amount = is_array( $item ) ? self::pick_number( $item, array( 'amount', 'total_amount', 'paid_amount', 'payment_amount', 'net_amount' ) ) : null;
 			if ( null === $amount ) {
 				continue;
 			}
-			$date = '';
-			foreach ( array( 'created_at', 'payment_date', 'date', 'updated_at' ) as $key ) {
-				if ( ! empty( $item[ $key ] ) && is_string( $item[ $key ] ) ) {
-					$date = sanitize_text_field( $item[ $key ] );
-					break;
-				}
-			}
 			$rows[] = array(
-				'id'     => isset( $item['id'] ) && is_scalar( $item['id'] ) ? sanitize_text_field( (string) $item['id'] ) : '',
-				'amount' => $amount,
-				'date'   => $date,
-				'status' => isset( $item['status'] ) && is_scalar( $item['status'] ) ? sanitize_text_field( (string) $item['status'] ) : '',
+				'id'      => $text( $item, array( 'payment_id', 'id' ) ),
+				'amount'  => (float) $amount,
+				'charges' => isset( $item['charges'] ) && is_numeric( $item['charges'] ) ? (float) $item['charges'] : null,
+				'total'   => isset( $item['total'] ) && is_numeric( $item['total'] ) ? (float) $item['total'] : null,
+				'date'    => $text( $item, array( 'created_at', 'payment_date', 'date', 'updated_at' ) ),
+				'paid_at' => $text( $item, array( 'paid_at' ) ),
+				'status'  => $text( $item, array( 'status_label', 'status' ) ),
 			);
 		}
-
-		if ( ! $rows ) {
-			return new WP_Error( 'bdc_payments', __( 'Steadfast does not share payments for this account.', 'bd-courier' ) );
-		}
-
-		return array_slice( $rows, 0, 10 );
+		return $rows;
 	}
 
 	/* ---- Send form ---- */

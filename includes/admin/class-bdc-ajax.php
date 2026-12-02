@@ -279,7 +279,7 @@ class BDC_Ajax {
 		}
 
 		$force   = ! empty( $_POST['force'] ); // phpcs:ignore WordPress.Security.NonceVerification
-		$account = $force ? false : get_transient( 'bdc_steadfast_account' );
+		$account = $force ? false : get_transient( 'bdc_steadfast_account_2' );
 
 		if ( ! is_array( $account ) ) {
 			$balance  = $courier->balance();
@@ -289,10 +289,12 @@ class BDC_Ajax {
 			}
 			$account = array(
 				'balance'    => $balance,
-				'payments'   => is_wp_error( $payments ) ? array() : $payments,
+				'payments'   => is_wp_error( $payments ) ? array() : $payments['rows'],
+				'count'      => is_wp_error( $payments ) ? 0 : $payments['count'],
+				'problem'    => is_wp_error( $payments ) && 'bdc_payments' !== $payments->get_error_code(),
 				'checked_at' => time(),
 			);
-			set_transient( 'bdc_steadfast_account', $account, 10 * MINUTE_IN_SECONDS );
+			set_transient( 'bdc_steadfast_account_2', $account, $account['problem'] ? MINUTE_IN_SECONDS : 10 * MINUTE_IN_SECONDS );
 		}
 
 		wp_send_json_success( array( 'html' => BDC_Reports::steadfast_account_html( $account ) ) );
