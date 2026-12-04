@@ -1,0 +1,15 @@
+/* Checkout offers. Colours follow Settings → Branding; text follows the theme, light or dark. */
+.bdc-offers.has-offers { margin: 16px 0; padding: 14px; border: 1.5px dashed var(--bdc-accent); border-radius: 14px; }
+.bdc-offers__title { margin: 0 0 6px; font-size: 15px; font-weight: 700; }
+.bdc-offer + .bdc-offers__title { margin-top: 14px; }
+.bdc-offer { display: flex; align-items: center; gap: 12px; padding: 8px 0; }
+.bdc-offer + .bdc-offer { border-top: 1px solid rgba(128, 128, 128, 0.25); }
+.woocommerce-checkout .bdc-offer img.bdc-offer__img { flex: none; width: 56px; height: 56px; margin: 0; border-radius: 10px; object-fit: cover; }
+.bdc-offer__info { display: flex; flex: 1; flex-direction: column; min-width: 0; font-size: 14px; line-height: 1.35; }
+.bdc-offer__name { font-weight: 600; }
+.bdc-offer__price { color: var(--bdc-accent); font-weight: 700; }
+.woocommerce-checkout .bdc-offer__btn { flex: none; min-height: 40px; margin: 0; padding: 0 16px; border: 1.5px solid var(--bdc-accent); border-radius: 10px; background: var(--bdc-accent); color: var(--bdc-on-accent); font: inherit; font-size: 14px; font-weight: 700; white-space: nowrap; cursor: pointer; }
+.woocommerce-checkout .bdc-offer.is-in .bdc-offer__btn { background: transparent; color: var(--bdc-accent); }
+.woocommerce-checkout .bdc-offer__btn:disabled { opacity: 0.6; cursor: wait; }
+.bdc-offers__error { margin: 0; color: #dc2626; font-size: 13px; }
+.bdc-offers__error:empty { display: none; }

@@ -321,3 +321,7 @@ In your browser's print dialog, choose the matching paper size (A4 for invoices,
 ## Credits
 
 Made by [Jabed Khan](https://jabedkhan.com/) with help from Claude.
+
+## Checkout offers (1.5.0)
+
+Switch: BD Courier → Settings → Checkout → Show offers. Products → Offers: any number of one-tap extra products on checkout, shown by product, by category or on every order. Only in-stock products without variations can be offered.

@@ -49,6 +49,7 @@ class BDC_Settings {
 				'charge_sub'     => '100',
 				'charge_outside' => '120',
 				'order_notes'    => 'yes',
+				'offers'         => 'yes', // Works with or without the simple checkout.
 				'show_whatsapp'  => 'yes',
 				'show_messenger' => 'yes',
 			),

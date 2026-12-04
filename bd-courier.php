@@ -2,7 +2,7 @@
 /**
  * Plugin Name: BD Courier
  * Description: Send WooCommerce orders to Pathao and Steadfast from one place, and follow every parcel from your dashboard.
- * Version: 1.4.6
+ * Version: 1.5.1
  * Author: Jabed Khan
  * Author URI: https://jabedkhan.com/
  * Plugin URI: https://github.com/jabedkhan/bd-courier
@@ -14,7 +14,7 @@
 
 defined( 'ABSPATH' ) || exit;
 
-define( 'BDC_VERSION', '1.4.6' );
+define( 'BDC_VERSION', '1.5.1' );
 define( 'BDC_FILE', __FILE__ );
 define( 'BDC_DIR', plugin_dir_path( __FILE__ ) );
 define( 'BDC_URL', plugin_dir_url( __FILE__ ) );
@@ -54,6 +54,7 @@ add_action(
 		require_once BDC_DIR . 'includes/class-bdc-customer.php';
 		require_once BDC_DIR . 'includes/class-bdc-chat.php';
 		require_once BDC_DIR . 'includes/class-bdc-checkout.php';
+		require_once BDC_DIR . 'includes/class-bdc-offers.php';
 
 		BDC_Statuses::init();
 		BDC_Webhooks::init();
@@ -63,6 +64,7 @@ add_action(
 		BDC_Notes::init();
 		BDC_Chat::init();
 		BDC_Checkout::init();
+		BDC_Offers::init();
 
 		if ( is_admin() ) {
 			require_once BDC_DIR . 'includes/admin/class-bdc-view.php';
@@ -75,6 +77,7 @@ add_action(
 			require_once BDC_DIR . 'includes/admin/class-bdc-reports.php';
 			require_once BDC_DIR . 'includes/admin/class-bdc-quick.php';
 			require_once BDC_DIR . 'includes/admin/class-bdc-orders-list.php';
+			require_once BDC_DIR . 'includes/admin/class-bdc-offers-page.php';
 
 			BDC_Admin::init();
 			BDC_Settings_Page::init();
@@ -85,6 +88,7 @@ add_action(
 			BDC_Reports::init();
 			BDC_Quick::init();
 			BDC_Orders_List::init();
+			BDC_Offers_Page::init();
 			BDC_History::init();
 			add_action( 'admin_init', array( 'BDC_Shipment', 'maybe_upgrade' ) );
 		}

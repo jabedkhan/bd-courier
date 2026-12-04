@@ -18,12 +18,13 @@ class BDC_View {
 	 * The bar at the top of every BD Courier page: logo and name on the
 	 * left, the pages on the right.
 	 *
-	 * @param string $current shipments|reports|settings
+	 * @param string $current shipments|reports|offers|settings
 	 */
 	public static function header( $current ) {
 		$pages = array(
 			'shipments' => array( __( 'Shipments', 'bd-courier' ), BDC_Shipments::url() ),
 			'reports'   => array( __( 'Reports', 'bd-courier' ), BDC_Reports::url() ),
+			'offers'    => array( __( 'Offers', 'bd-courier' ), BDC_Offers_Page::url() ),
 			'settings'  => array( __( 'Settings', 'bd-courier' ), BDC_Settings_Page::url() ),
 		);
 		$logo  = BDC_Brand::logo_url( 'thumbnail' );

@@ -8,7 +8,7 @@
 
 defined( 'WP_UNINSTALL_PLUGIN' ) || exit;
 
-foreach ( array( 'bdc_settings', 'bdc_pathao_token', 'bdc_sync_scheduled', 'bdc_sync_last', 'bdc_data_version', 'bdc_pathao_last_webhook', 'bdc_steadfast_last_webhook', 'bdc_parcels_db', 'bdc_parcels_since', 'bdc_pathao_typed' ) as $bdc_option ) {
+foreach ( array( 'bdc_settings', 'bdc_pathao_token', 'bdc_sync_scheduled', 'bdc_sync_last', 'bdc_data_version', 'bdc_pathao_last_webhook', 'bdc_steadfast_last_webhook', 'bdc_parcels_db', 'bdc_parcels_since', 'bdc_pathao_typed', 'bdc_offers' ) as $bdc_option ) {
 	delete_option( $bdc_option );
 }
 

@@ -108,6 +108,7 @@ class BDC_Settings_Page {
 			$values = array(
 				'enabled'     => isset( $posted['enabled'] ) ? 'yes' : 'no',
 				'order_notes' => isset( $posted['order_notes'] ) ? 'yes' : 'no',
+				'offers'      => isset( $posted['offers'] ) ? 'yes' : 'no',
 				'show_whatsapp'  => isset( $posted['show_whatsapp'] ) ? 'yes' : 'no',
 				'show_messenger' => isset( $posted['show_messenger'] ) ? 'yes' : 'no',
 			);
@@ -558,6 +559,18 @@ class BDC_Settings_Page {
 					<?php esc_html_e( 'Keep the optional "Order notes" box', 'bd-courier' ); ?>
 				</label>
 			<?php self::row_close(); ?>
+
+		<?php self::panel_close(); ?>
+
+		<?php self::panel_open( __( 'Checkout offers', 'bd-courier' ), __( 'Extra products a buyer can add with one tap at checkout.', 'bd-courier' ) ); ?>
+
+			<?php self::row_open( __( 'Show offers', 'bd-courier' ), 'bdc-checkout-offers' ); ?>
+				<label class="bdc-check">
+					<input type="checkbox" id="bdc-checkout-offers" name="bdc[offers]" value="yes" <?php checked( 'yes', $c['offers'] ); ?>>
+					<?php esc_html_e( 'Show your offers on the checkout page', 'bd-courier' ); ?>
+				</label>
+				<p class="bdc-row__help"><a href="<?php echo esc_url( BDC_Offers_Page::url() ); ?>"><?php esc_html_e( 'Manage offers under Products → Offers', 'bd-courier' ); ?></a></p>
+			<?php self::row_close( __( 'Turning this off hides every offer. Your saved offers are kept. Works with or without the simple checkout.', 'bd-courier' ) ); ?>
 
 		<?php self::panel_close(); ?>
 
